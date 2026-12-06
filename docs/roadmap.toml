@@ -117,6 +117,32 @@ exit = ["M17~M19 설치 뒤 1주일 무인 운용 중 처리하지 못한 장애
   title = "파이프라인 확장"
 
 [[phase]]
+id = "P5c"
+title = "메인 Codex 전환"
+status = "planned"
+exit = ["Codex 메인으로 작업 묶음 2개 이상을 끝내고 Claude 유료 기능 없이 운용 (ADR 0049)"]
+
+  [[phase.milestone]]
+  id = "M22"
+  title = "측정과 결정"
+
+  [[phase.milestone]]
+  id = "M23"
+  title = "설계 문서"
+
+  [[phase.milestone]]
+  id = "M24"
+  title = "구현과 릴리스"
+
+  [[phase.milestone]]
+  id = "M25"
+  title = "병행 운용"
+
+  [[phase.milestone]]
+  id = "M26"
+  title = "전환 완료"
+
+[[phase]]
 id = "P5b"
 title = "작업공간"
 status = "planned"
