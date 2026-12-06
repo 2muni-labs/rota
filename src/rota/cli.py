@@ -83,6 +83,7 @@ AGENT_PAUSE = "agent_unverified"
 _HOOK_NAMES = (
     "session-start",
     "pre-bash",
+    "pre-patch",
     "subagent-stop",
     "notification",
     "permission-request",
@@ -212,7 +213,9 @@ def _parser() -> argparse.ArgumentParser:
     open_parser.add_argument("name")
     open_parser.add_argument("--no-attach", action="store_true")
     open_parser.add_argument("--resume", action="store_true")
-    commands.add_parser("hook").add_argument("name", choices=_HOOK_NAMES)
+    hook_parser = commands.add_parser("hook")
+    hook_parser.add_argument("name", choices=_HOOK_NAMES)
+    hook_parser.add_argument("--agent")
     commands.add_parser("doctor")
     commands.add_parser("versions")
     selfcheck_parser = commands.add_parser("selfcheck")
@@ -1826,7 +1829,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             args = _parser().parse_args(argv)
             if args.command == "hook":
-                return hooks.run_hook(args.name)
+                return hooks.run_hook(args.name, agent=args.agent)
             code, data = _execute(args, secrets)
             if args.command in {"watch", "events"} or (
                 args.command == "open" and not data

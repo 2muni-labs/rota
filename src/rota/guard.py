@@ -1,12 +1,13 @@
-"""PreToolUse(Bash) guard. Reads only its input and HOME, never rota settings."""
+"""PreToolUse guards for Bash and apply_patch, independent of rota settings."""
 
 import json
+import posixpath
 import re
 import shlex
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from os.path import basename
+from os.path import basename, realpath
 from typing import Literal
 
 
@@ -61,6 +62,12 @@ _WRAPPER_VALUE_OPTIONS = {
         },
     ),
 }
+APPROVAL_PREFIX = "사용자 승인 필요: "
+_PATCH_FAILURE_OUTPUT = (
+    '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+    '"permissionDecision": "deny", '
+    '"permissionDecisionReason": "패치 훅을 처리할 수 없어 차단합니다."}}'
+)
 _FAILURE_OUTPUT = (
     '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
     '"permissionDecision": "deny", '
@@ -475,8 +482,25 @@ def _judge(command: str, *, home: str | None, budget: _Budget) -> Verdict:
         return Verdict("deny", "명령을 해석할 수 없어 차단합니다.")
 
 
-def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
+def _decision_output(decision: Literal["deny", "ask"], reason: str) -> str:
+    return json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
+            }
+        },
+        ensure_ascii=False,
+    )
+
+
+def handle(
+    stdin_text: str, environ: Mapping[str, str], *, agent: str | None = None
+) -> str:
     try:
+        if agent not in (None, "claude", "codex"):
+            return _FAILURE_OUTPUT
         payload = json.loads(stdin_text)
         if not isinstance(payload, dict):
             return _FAILURE_OUTPUT
@@ -496,15 +520,99 @@ def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
             return ""
         if verdict.decision not in {"deny", "ask"} or not verdict.reason:
             return _FAILURE_OUTPUT
-        return json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": verdict.decision,
-                    "permissionDecisionReason": verdict.reason,
-                }
-            },
-            ensure_ascii=False,
-        )
+        if agent == "codex" and verdict.decision == "ask":
+            return _decision_output("deny", APPROVAL_PREFIX + verdict.reason)
+        return _decision_output(verdict.decision, verdict.reason)
     except Exception:
         return _FAILURE_OUTPUT
+
+
+def patch_paths(command: str) -> tuple[str, ...]:
+    """Return the paths an apply_patch patch touches, in order (ValueError if bad)."""
+    lines = command.split("\n")
+    if not lines[-1].strip():
+        lines.pop()
+    if (
+        len(lines) < 2
+        or lines[0].strip() != "*** Begin Patch"
+        or lines[-1].strip() != "*** End Patch"
+    ):
+        raise ValueError("Invalid patch boundary")
+
+    paths: list[str] = []
+    previous_header = ""
+    for raw_line in lines[1:-1]:
+        line = raw_line.strip()
+        if not line.startswith("***"):
+            continue
+        if line == "*** End of File":
+            previous_header = line
+            continue
+
+        header, _, path = line.partition(": ")
+        if header == "*** Move to":
+            if previous_header != "*** Update File":
+                raise ValueError("Move header must follow an update header")
+        elif header not in ("*** Add File", "*** Update File", "*** Delete File"):
+            raise ValueError("Invalid patch header")
+        path = path.strip()
+        if not path:
+            raise ValueError("Missing patch path")
+        paths.append(path)
+        previous_header = header
+
+    if not paths:
+        raise ValueError("Patch has no file headers")
+    return tuple(paths)
+
+
+def _is_at_or_under(path: str, directory: str) -> bool:
+    path = path.casefold()
+    directory = directory.casefold()
+    return path == directory or path.startswith(directory.rstrip("/") + "/")
+
+
+def handle_patch(stdin_text: str, environ: Mapping[str, str]) -> str:
+    """Judge one Codex apply_patch call: deny a patch under ~/.rota/secrets."""
+    try:
+        payload = json.loads(stdin_text)
+        if not isinstance(payload, dict):
+            return _PATCH_FAILURE_OUTPUT
+        tool_name = payload.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name:
+            return _PATCH_FAILURE_OUTPUT
+        if tool_name != "apply_patch":
+            return ""
+        tool_input = payload.get("tool_input")
+        if not isinstance(tool_input, dict):
+            return _PATCH_FAILURE_OUTPUT
+        command = tool_input.get("command")
+        cwd = payload.get("cwd")
+        home = environ.get("HOME")
+        if (
+            not isinstance(command, str)
+            or not isinstance(cwd, str)
+            or not posixpath.isabs(cwd)
+            or not isinstance(home, str)
+            or not posixpath.isabs(home)
+        ):
+            return _PATCH_FAILURE_OUTPUT
+
+        paths = patch_paths(command)
+        secrets = posixpath.join(home, ".rota", "secrets")
+        normalized_secrets = posixpath.normpath(secrets)
+        real_secrets = realpath(secrets)
+        for path in paths:
+            if path.startswith(("~/", "$HOME/", "${HOME}/")):
+                _, _, suffix = path.partition("/")
+                path = home.rstrip("/") + "/" + suffix
+            path = posixpath.join(cwd, path)
+            if _is_at_or_under(
+                posixpath.normpath(path), normalized_secrets
+            ) or _is_at_or_under(realpath(path), real_secrets):
+                return _decision_output(
+                    "deny", "비밀 파일 경로를 고치는 패치는 차단합니다."
+                )
+        return ""
+    except BaseException:
+        return _PATCH_FAILURE_OUTPUT
