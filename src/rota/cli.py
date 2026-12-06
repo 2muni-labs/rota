@@ -1310,7 +1310,9 @@ def _execute(
                         note=target.name,
                     )
                 else:
-                    store.remove_pause(conn, launcher.MAIN_HOOKS_PAUSE)
+                    store.remove_pause_for(
+                        conn, launcher.MAIN_HOOKS_PAUSE, note=target.name
+                    )
         if opened:
             watch_pane = terminal.terminal_split(
                 ["rota", "watch", "--panels"], target=main_pane, percent=40

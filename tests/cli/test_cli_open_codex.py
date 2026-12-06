@@ -230,6 +230,21 @@ def test_a_found_session_start_lifts_the_pause(
     assert pause_rows(env) == []
 
 
+def test_a_found_session_start_keeps_another_targets_pause(
+    rota: Call, env: Env, terminals: list[FakeTerminal], started: Recorder
+) -> None:
+    since = "2026-12-07T00:00:00+00:00"
+    with connect(env) as conn:
+        store.add_pause(conn, "main_hooks_missing", since=since, note="other")
+    code, data = rota("open", TARGET)
+    assert code == 0, data
+    assert launcher.MAIN_HOOKS_WARNING not in data["warnings"]
+    with connect(env) as conn:
+        assert [(p.reason, p.note) for p in store.list_pauses(conn)] == [
+            ("main_hooks_missing", "other")
+        ]
+
+
 def test_attaching_to_an_existing_session_checks_the_codex_pane(
     rota: Call, env: Env, terminals: list[FakeTerminal], started: Recorder
 ) -> None:

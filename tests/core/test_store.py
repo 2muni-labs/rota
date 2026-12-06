@@ -2040,3 +2040,14 @@ def test_session_started_needs_a_later_session_start_of_the_target(
     assert store.session_started(conn, target="a", after_id=old) is True
     assert store.session_started(conn, target="a", after_id=new) is False
     assert store.session_started(conn, target="c", after_id=0) is False
+
+
+def test_remove_pause_for_removes_only_a_matching_note(
+    conn: sqlite3.Connection,
+) -> None:
+    store.add_pause(conn, "main_hooks_missing", since="t", note="a")
+    assert store.remove_pause_for(conn, "main_hooks_missing", note="b") is False
+    assert [p.note for p in store.list_pauses(conn)] == ["a"]
+    assert store.remove_pause_for(conn, "main_hooks_missing", note="a") is True
+    assert store.list_pauses(conn) == ()
+    assert store.remove_pause_for(conn, "main_hooks_missing", note="a") is False
