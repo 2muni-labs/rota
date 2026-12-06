@@ -467,10 +467,14 @@ def handle_wait_end(
 
 
 def run_hook(name: str, *, agent: str | None = None) -> int:
-    """Run one Claude Code hook in its own output format (technical design 5.3)."""
+    """Run one hook in its own output format (technical design 5.3)."""
+    failure_output = {
+        "pre-bash": guard._FAILURE_OUTPUT,
+        "pre-patch": guard._PATCH_FAILURE_OUTPUT,
+    }.get(name, "")
 
     def log_failure(exc: BaseException) -> None:
-        if name == "pre-bash":
+        if failure_output:
             return
         try:
             _log(os.environ, None, name, type(exc).__name__)
@@ -478,14 +482,18 @@ def run_hook(name: str, *, agent: str | None = None) -> int:
             pass
 
     try:
-        stdin_text = sys.stdin.read()
-    except BaseException as exc:
-        log_failure(exc)
-        stdin_text = ""
+        try:
+            stdin_text = sys.stdin.read()
+        except BaseException as exc:
+            if failure_output:
+                raise
+            log_failure(exc)
+            stdin_text = ""
 
-    try:
         if name == "pre-bash":
-            output = guard.handle(stdin_text, os.environ)
+            output = guard.handle(stdin_text, os.environ, agent=agent)
+        elif name == "pre-patch":
+            output = guard.handle_patch(stdin_text, os.environ)
         elif name in END_HOOKS:
             output = handle_wait_end(stdin_text, os.environ, hook=name)
         else:
@@ -498,7 +506,7 @@ def run_hook(name: str, *, agent: str | None = None) -> int:
             output = handler(stdin_text, os.environ)
     except BaseException as exc:
         log_failure(exc)
-        output = guard._FAILURE_OUTPUT if name == "pre-bash" else ""
+        output = failure_output
 
     try:
         if output:
@@ -507,9 +515,10 @@ def run_hook(name: str, *, agent: str | None = None) -> int:
     except BaseException as exc:
         # Do not let Python retry a failed flush at shutdown and exit with 120.
         sys.stdout = None
-        if name == "pre-bash":
+        if failure_output:
+            label = "Bash" if name == "pre-bash" else "패치"
             try:
-                sys.stderr.write("Bash 훅 출력을 쓸 수 없어 차단합니다.\n")
+                sys.stderr.write(f"{label} 훅 출력을 쓸 수 없어 차단합니다.\n")
                 sys.stderr.flush()
             except BaseException:
                 sys.stderr = None
