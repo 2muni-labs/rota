@@ -173,7 +173,7 @@ def run_to(
 def test_pre_bash_denies_when_the_handler_raises_anything(
     run: Run, monkeypatch: pytest.MonkeyPatch, env: Path, error: Failure
 ) -> None:
-    def broken(stdin_text: str, environ: Mapping[str, str]) -> str:
+    def broken(stdin_text: str, environ: Mapping[str, str], **kwargs: object) -> str:
         raise error()
 
     monkeypatch.setattr(guard, "handle", broken)
@@ -229,7 +229,7 @@ def test_pre_bash_fails_closed_when_stdin_cannot_be_read(run: Run) -> None:
 def test_pre_bash_fails_closed_when_the_handler_raises(
     run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken(stdin_text: str, environ: Mapping[str, str]) -> str:
+    def broken(stdin_text: str, environ: Mapping[str, str], **kwargs: object) -> str:
         raise RuntimeError("bug")
 
     monkeypatch.setattr(guard, "handle", broken)
@@ -243,7 +243,7 @@ def test_pre_bash_passes_stdin_and_the_environment(
 ) -> None:
     calls: list[tuple[str, dict[str, str]]] = []
 
-    def fake(stdin_text: str, environ: Mapping[str, str]) -> str:
+    def fake(stdin_text: str, environ: Mapping[str, str], **kwargs: object) -> str:
         calls.append((stdin_text, dict(environ)))
         return '{"x": 1}'
 
@@ -531,13 +531,13 @@ def test_a_process_exits_2_when_stdout_is_a_closed_pipe(tmp_path: Path) -> None:
 # where the hook logic lives
 
 
-@pytest.mark.parametrize("name", ["pre-bash", *sorted(HOOKS)])
+@pytest.mark.parametrize("name", ["pre-bash", "pre-patch", *sorted(HOOKS)])
 def test_rota_hook_delegates_to_hooks_run_hook(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     calls: list[str] = []
 
-    def fake(hook: str) -> int:
+    def fake(hook: str, **kwargs: object) -> int:
         calls.append(hook)
         return 7
 
@@ -604,3 +604,272 @@ def test_a_wait_runs_end_to_end_through_rota_hook(
 @pytest.mark.parametrize("name", WAIT_HOOKS)
 def test_a_wait_hook_never_blocks_on_bad_input(run: Run, name: str) -> None:
     assert run(name, "not json") == (0, "")
+
+
+# Codex main: pre-bash --agent and pre-patch (technical design 5.6, m-guard-codex)
+
+
+@pytest.fixture
+def run_argv(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., tuple[int, str]]:
+    def call(argv: list[str], stdin: object = "") -> tuple[int, str]:
+        stream = io.StringIO(stdin) if isinstance(stdin, str) else stdin
+        monkeypatch.setattr(sys, "stdin", stream)
+        code = main(["hook", *argv])
+        captured = capsys.readouterr()
+        sys.stderr.write(captured.err)
+        return code, captured.out
+
+    return call
+
+
+def reason(out: str) -> str:
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rota resume m-x", "rota kill m-x", "rota selfcheck --apply codex"],
+)
+def test_pre_bash_for_codex_denies_what_claude_asks(
+    run_argv: Callable[..., tuple[int, str]], command: str
+) -> None:
+    code, claude_out = run_argv(["pre-bash", "--agent", "claude"], bash(command))
+    assert code == 0
+    assert decision(claude_out) == "ask"
+    code, out = run_argv(["pre-bash", "--agent", "codex"], bash(command))
+    assert code == 0
+    assert decision(out) == "deny"
+    assert reason(out) == "사용자 승인 필요: " + reason(claude_out)
+
+
+def test_pre_bash_without_agent_still_asks(
+    run_argv: Callable[..., tuple[int, str]],
+) -> None:
+    code, out = run_argv(["pre-bash"], bash("rota resume m-x"))
+    assert code == 0
+    assert decision(out) == "ask"
+
+
+def test_pre_bash_for_codex_keeps_deny_and_allow(
+    run_argv: Callable[..., tuple[int, str]],
+) -> None:
+    code, out = run_argv(["pre-bash", "--agent", "codex"], bash("git push -f origin x"))
+    assert (code, decision(out)) == (0, "deny")
+    assert run_argv(["pre-bash", "--agent", "codex"], bash("ls")) == (0, "")
+
+
+@pytest.mark.parametrize("agent", ["gpt", "", "Codex"])
+def test_pre_bash_with_an_unknown_agent_denies(
+    run_argv: Callable[..., tuple[int, str]], agent: str
+) -> None:
+    code, out = run_argv(["pre-bash", "--agent", agent], bash("ls"))
+    assert code == 0
+    assert decision(out) == "deny"
+
+
+def patch_input(command: str, *, cwd: str, tool: str = "apply_patch") -> str:
+    return json.dumps(
+        {"tool_name": tool, "cwd": cwd, "tool_input": {"command": command}}
+    )
+
+
+SAMPLE = (
+    "*** Begin Patch\n*** Add File: notes/new.txt\n+x\n*** Update File: data.txt\n"
+    "@@\n-fixture line\n+fixture line 2\n*** End Patch"
+)
+
+
+def test_pre_patch_allows_the_measured_sample(
+    run_argv: Callable[..., tuple[int, str]], env: Path
+) -> None:
+    assert run_argv(["pre-patch"], patch_input(SAMPLE, cwd=str(env / "repo"))) == (
+        0,
+        "",
+    )
+
+
+def test_pre_patch_denies_a_secrets_path(
+    run_argv: Callable[..., tuple[int, str]], env: Path
+) -> None:
+    text = "*** Begin Patch\n*** Add File: ~/.rota/secrets/k\n+x\n*** End Patch"
+    code, out = run_argv(["pre-patch"], patch_input(text, cwd=str(env / "repo")))
+    assert code == 0
+    assert decision(out) == "deny"
+
+
+def test_pre_patch_ignores_other_tools(
+    run_argv: Callable[..., tuple[int, str]], env: Path
+) -> None:
+    text = "*** Begin Patch\n*** Add File: ~/.rota/secrets/k\n+x\n*** End Patch"
+    payload = patch_input(text, cwd=str(env), tool="Bash")
+    assert run_argv(["pre-patch"], payload) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "stdin", ["", "not json", "[]", '{"tool_name": "apply_patch"}']
+)
+def test_pre_patch_fails_closed_on_bad_input(
+    run_argv: Callable[..., tuple[int, str]], stdin: str
+) -> None:
+    code, out = run_argv(["pre-patch"], stdin)
+    assert code == 0
+    assert decision(out) == "deny"
+
+
+@pytest.mark.parametrize("error", FAILURES, ids=failure_id)
+def test_pre_patch_denies_when_the_handler_raises_anything(
+    run_argv: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    error: Failure,
+) -> None:
+    def broken(stdin_text: str, environ: Mapping[str, str]) -> str:
+        raise error()
+
+    monkeypatch.setattr(guard, "handle_patch", broken)
+    code, out = run_argv(["pre-patch"], patch_input(SAMPLE, cwd=str(env)))
+    assert code == 0
+    assert decision(out) == "deny"
+    assert not (env / "runtime" / "hooks.log").exists()
+
+
+@pytest.mark.parametrize("error", FAILURES, ids=failure_id)
+def test_pre_patch_denies_when_stdin_raises_anything(
+    run_argv: Callable[..., tuple[int, str]], env: Path, error: Failure
+) -> None:
+    code, out = run_argv(["pre-patch"], Raising(read=error))
+    assert code == 0
+    assert decision(out) == "deny"
+    assert not (env / "runtime" / "hooks.log").exists()
+
+
+@pytest.mark.parametrize("method", ["write", "flush"])
+@pytest.mark.parametrize("error", FAILURES, ids=failure_id)
+def test_pre_patch_exits_2_when_stdout_fails(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    error: Failure,
+    method: str,
+) -> None:
+    text = "*** Begin Patch\n*** Delete File: ~/.rota/secrets/k\n*** End Patch"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(patch_input(text, cwd=str(env))))
+    monkeypatch.setattr(sys, "stdout", Raising(**{method: error}))
+    code = main(["hook", "pre-patch"])
+    err = capsys.readouterr().err
+    sys.stderr.write(err)
+    assert code == 2
+    assert re.search("[가-힣]", err), err
+    assert not (env / "runtime" / "hooks.log").exists()
+
+
+def test_pre_patch_exits_2_even_when_stderr_fails_too(
+    monkeypatch: pytest.MonkeyPatch, env: Path
+) -> None:
+    text = "*** Begin Patch\n*** Delete File: ~/.rota/secrets/k\n*** End Patch"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(patch_input(text, cwd=str(env))))
+    monkeypatch.setattr(sys, "stdout", Raising(write=OSError))
+    monkeypatch.setattr(sys, "stderr", Raising(write=OSError, flush=OSError))
+    assert main(["hook", "pre-patch"]) == 2
+
+
+@pytest.mark.parametrize("argv", [["pre-patch"], ["pre-bash", "--agent", "codex"]])
+def test_codex_guards_read_no_rota_settings_or_state(
+    run_argv: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    tmp_path: Path,
+    argv: list[str],
+) -> None:
+    runtime = env / "runtime"
+    runtime.mkdir()
+    (runtime / "config").write_text("not = [valid", encoding="utf-8")
+    monkeypatch.setenv("ROTA_HUB", str(tmp_path / "missing-hub"))
+
+    def forbidden(*args: object, **kwargs: object) -> object:
+        raise AssertionError("guards must not read rota settings or state")
+
+    for module, name in (
+        (config, "rota_home"),
+        (config, "load_config"),
+        (config, "load_targets"),
+        (config, "state_db_path"),
+        (store, "connect"),
+    ):
+        monkeypatch.setattr(module, name, forbidden)
+    secret = "*** Begin Patch\n*** Add File: ~/.rota/secrets/k\n+x\n*** End Patch"
+    stdin = (
+        patch_input(secret, cwd=str(env))
+        if argv[0] == "pre-patch"
+        else bash("rota kill a")
+    )
+    code, out = run_argv(argv, stdin)
+    assert code == 0
+    assert decision(out) == "deny"
+    assert not (runtime / "state.db").exists()
+
+
+PATCH_AUDIT = """
+import sys
+seen = []
+def audit(event, args):
+    if event == "open" or event.startswith("sqlite3."):
+        seen.append(f"{event} {args[0] if args else ''}")
+sys.addaudithook(audit)
+from rota import cli
+code = cli.main(["hook", *sys.argv[1:]])
+print("\\n".join(seen), file=sys.stderr)
+sys.exit(code)
+"""
+
+
+@pytest.mark.parametrize("argv", [["pre-patch"], ["pre-bash", "--agent", "codex"]])
+def test_codex_guards_open_no_settings_or_state_file(
+    env: Path, tmp_path: Path, argv: list[str]
+) -> None:
+    runtime = env / "runtime"
+    hub = tmp_path / "hub"
+    for directory in (runtime, hub):
+        directory.mkdir()
+    (runtime / "config").write_text("", encoding="utf-8")
+    (hub / "targets.toml").write_text("", encoding="utf-8")
+    secret = "*** Begin Patch\n*** Add File: ~/.rota/secrets/k\n+x\n*** End Patch"
+    stdin = (
+        patch_input(secret, cwd=str(env))
+        if argv[0] == "pre-patch"
+        else bash("rota kill a")
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", PATCH_AUDIT, *argv],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "ROTA_HUB": str(hub)},
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert decision(done.stdout) == "deny"
+    touched = [
+        line
+        for line in done.stderr.splitlines()
+        if line.startswith("sqlite3.") or str(runtime) in line or str(hub) in line
+    ]
+    assert touched == []
+
+
+def test_rota_hook_passes_the_agent_to_run_hook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def fake(hook: str, **kwargs: object) -> int:
+        calls.append((hook, kwargs.get("agent")))
+        return 7
+
+    monkeypatch.setattr(hooks, "run_hook", fake)
+    assert main(["hook", "pre-bash", "--agent", "codex"]) == 7
+    assert main(["hook", "pre-bash"]) == 7
+    assert main(["hook", "pre-patch"]) == 7
+    assert calls == [("pre-bash", "codex"), ("pre-bash", None), ("pre-patch", None)]

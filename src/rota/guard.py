@@ -61,6 +61,12 @@ _WRAPPER_VALUE_OPTIONS = {
         },
     ),
 }
+APPROVAL_PREFIX = "사용자 승인 필요: "
+_PATCH_FAILURE_OUTPUT = (
+    '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+    '"permissionDecision": "deny", '
+    '"permissionDecisionReason": "패치 훅을 처리할 수 없어 차단합니다."}}'
+)
 _FAILURE_OUTPUT = (
     '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
     '"permissionDecision": "deny", '
@@ -475,7 +481,11 @@ def _judge(command: str, *, home: str | None, budget: _Budget) -> Verdict:
         return Verdict("deny", "명령을 해석할 수 없어 차단합니다.")
 
 
-def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
+def handle(
+    stdin_text: str, environ: Mapping[str, str], *, agent: str | None = None
+) -> str:
+    if agent is not None:
+        raise NotImplementedError
     try:
         payload = json.loads(stdin_text)
         if not isinstance(payload, dict):
@@ -508,3 +518,13 @@ def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
         )
     except Exception:
         return _FAILURE_OUTPUT
+
+
+def patch_paths(command: str) -> tuple[str, ...]:
+    """Return the paths an apply_patch patch touches, in order (ValueError if bad)."""
+    raise NotImplementedError
+
+
+def handle_patch(stdin_text: str, environ: Mapping[str, str]) -> str:
+    """Judge one Codex apply_patch call: deny a patch under ~/.rota/secrets."""
+    raise NotImplementedError

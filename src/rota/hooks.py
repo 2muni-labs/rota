@@ -466,7 +466,7 @@ def handle_wait_end(
     return ""
 
 
-def run_hook(name: str) -> int:
+def run_hook(name: str, *, agent: str | None = None) -> int:
     """Run one Claude Code hook in its own output format (technical design 5.3)."""
 
     def log_failure(exc: BaseException) -> None:

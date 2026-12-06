@@ -3,13 +3,13 @@ import json
 import os
 import sqlite3
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from rota import hooks, store
+from rota import guard, hooks, store
 from rota.config import state_db_path
 from rota.hooks import (
     handle_notification,
@@ -1496,3 +1496,48 @@ def test_a_failed_session_start_record_is_logged_and_the_summary_still_comes(
     )
     log = (rota_home / "hooks.log").read_text()
     assert log == f"{NOW.isoformat()} session-start event OperationalError\n"
+
+
+# pre-bash agent and pre-patch routing (m-guard-codex)
+
+
+@pytest.mark.parametrize("agent", [None, "claude", "codex", "other"])
+def test_run_hook_passes_the_agent_to_the_bash_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str | None,
+) -> None:
+    calls: list[tuple[str, object]] = []
+
+    def fake(stdin_text: str, environ: object, **kwargs: object) -> str:
+        calls.append((stdin_text, kwargs.get("agent")))
+        return "OUT"
+
+    monkeypatch.setattr(guard, "handle", fake)
+    monkeypatch.setattr("sys.stdin", io.StringIO("IN"))
+    assert hooks.run_hook("pre-bash", agent=agent) == 0
+    assert calls == [("IN", agent)]
+    assert capsys.readouterr().out == "OUT\n"
+
+
+@pytest.mark.parametrize("agent", [None, "codex"])
+def test_run_hook_routes_pre_patch_to_the_patch_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str | None,
+) -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def fake(stdin_text: str, environ: Mapping[str, str]) -> str:
+        calls.append((stdin_text, dict(environ)))
+        return "PATCH"
+
+    def bash(*args: object, **kwargs: object) -> str:
+        raise AssertionError("pre-patch must not run the Bash guard")
+
+    monkeypatch.setattr(guard, "handle_patch", fake)
+    monkeypatch.setattr(guard, "handle", bash)
+    monkeypatch.setattr("sys.stdin", io.StringIO("IN"))
+    assert hooks.run_hook("pre-patch", agent=agent) == 0
+    assert calls == [("IN", dict(os.environ))]
+    assert capsys.readouterr().out == "PATCH\n"
