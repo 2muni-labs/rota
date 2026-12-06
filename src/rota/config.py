@@ -24,6 +24,10 @@ class ConfigError(Exception):
     """A configuration file or value is invalid."""
 
 
+class MainAgentInvalidError(ConfigError):
+    """[main] agent is not "claude" or "codex"."""
+
+
 class TargetNameError(ConfigError):
     """A target name is invalid or collides with another target."""
 
@@ -125,6 +129,12 @@ class Config:
     selfcheck_min_age_days: int = SELFCHECK_MIN_AGE_DEFAULT_DAYS
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
+    main_agent: str = "claude"
+
+    @property
+    def skip_claude(self) -> bool:
+        """True when the main is Codex and [agents] claude is not set."""
+        return self.main_agent == "codex" and self.claude_path is None
 
 
 def _absolute_path(value: object) -> Path:
@@ -543,8 +553,13 @@ def load_config(home: Path) -> Config:
             "gate",
             "selfcheck",
             "upgrade",
+            "main",
         },
     )
+    main = _table(data.get("main", {}), {"agent"})
+    main_agent = main.get("agent", "claude")
+    if not isinstance(main_agent, str) or main_agent not in ("claude", "codex"):
+        raise MainAgentInvalidError('[main] agent는 "claude" 또는 "codex"여야 합니다.')
     backend = data.get("terminal_backend", "tmux")
     if backend != "tmux":
         raise ConfigError("Unsupported terminal backend")
@@ -643,4 +658,5 @@ def load_config(home: Path) -> Config:
         selfcheck_min_age_days=selfcheck_min_age_days,
         selfcheck_hold=tuple(selfcheck_hold),
         upgrade_auto=upgrade_auto,
+        main_agent=main_agent,
     )
