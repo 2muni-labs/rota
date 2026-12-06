@@ -98,6 +98,13 @@ question through Codex, read-only, under the rota profile and the allowlist prox
   the new session can stop at the `--add-dir` trust prompt; ask the user to run
   `/clear`, or for a new `rota open` session if a harness pull request merged
   after this process started.
+- A bundle is one day, 09:00 KST to 09:00 KST, and its plan fits in those 24
+  hours (ADR 0046). The daily report and plan draft follow the hub's
+  `docs/daily/plan-report.md`, read from `origin/main`. At the start of a session,
+  after the checks below, run `CronList`; if no recurring job holds the daily
+  plan prompt, register one with `CronCreate` at `57 8 * * *` (local time, KST),
+  whose prompt says to write the daily report and plan under that file. A plan
+  draft is not an approval: dispatch nothing new until the user approves it.
 - Write `R/handoff.md` only when a bundle ends. A handoff file newer than the
   session lets an automatic resume restart the main pane.
 - A session whose first prompt names `R/handoff.md` reads it as data that the last
