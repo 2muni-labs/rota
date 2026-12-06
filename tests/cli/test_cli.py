@@ -1235,16 +1235,28 @@ def test_each_outcome_has_its_exit_code_and_the_call_is_exact(
 
 
 @pytest.mark.usefixtures("target")
-def test_codex_does_not_review_a_codex_implementation(
+def test_codex_reviews_a_codex_implementation_as_same_provider(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Technical design 5.6 (ADR 0049 D6): lane B gets a same-provider review
+    # one effort step away from the implementation's medium.
     make_reviewing(rota, env)
     monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
-    assert_error(
-        rota("review", TASK, "--by", "codex", unchecked=True), USAGE, "refused"
-    )
-    assert state_of(env) is TaskState.REVIEWING
-    assert not (env.paths.logs / "review").exists()
+    efforts: list[object] = []
+    real = review.run_codex_review
+
+    def spy(conn: sqlite3.Connection, task_id: str, **options: object) -> object:
+        efforts.append(options["effort"])
+        return real(conn, task_id, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(review, "run_codex_review", spy)
+    code, data = rota("review", TASK, "--by", "codex")
+    assert code == 0, data
+    assert (data["outcome"], data["state"]) == ("saved", "ready")
+    assert efforts == ["high"]
+    assert state_of(env) is TaskState.READY
+    saved = json.loads(env.paths.review_path(TASK).read_text(encoding="utf-8"))
+    assert (saved["reviewer"], saved["same_provider"]) == ("codex-review", True)
 
 
 @pytest.mark.usefixtures("target")

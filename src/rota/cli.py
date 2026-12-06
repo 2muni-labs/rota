@@ -1720,7 +1720,7 @@ def _command(
                 paths=paths,
                 environ=os.environ,
                 model=_codex_model(hub, rota_home),
-                effort=review.REVIEW_EFFORT,
+                effort=review.codex_review_effort(task),
                 home=home,
                 rota_home=rota_home,
             )

@@ -223,11 +223,16 @@ def _review_path(value: object, label: str) -> str:
 def parse_review(data: object, task_id: str) -> Review:
     """Validate decoded JSON against schemas/review.json."""
     keys = {"task_id", "reviewer", "verdict", "findings"}
-    if isinstance(data, dict) and "coverage" in data:
-        keys.add("coverage")
+    if isinstance(data, dict):
+        keys.update(data.keys() & {"coverage", "same_provider"})
     report = _object(data, keys)
     report_task_id = _task_id(report["task_id"], task_id)
     reviewer = _enum(report["reviewer"], Reviewer, "reviewer")
+    same_provider = report.get("same_provider", False)
+    if not isinstance(same_provider, bool):
+        raise ReportError("same_provider must be a boolean")
+    if same_provider and reviewer is not Reviewer.CODEX_REVIEW:
+        raise ReportError("same_provider requires a Codex review")
     verdict = _enum(report["verdict"], Verdict, "verdict")
     if not isinstance(report["findings"], list):
         raise ReportError("findings must be a list")
@@ -269,6 +274,7 @@ def parse_review(data: object, task_id: str) -> Review:
         verdict=verdict,
         findings=tuple(findings),
         coverage=tuple(coverage),
+        same_provider=same_provider,
     )
 
 
@@ -297,6 +303,8 @@ def write_review(path: Path, review: Review) -> None:
         data["coverage"] = [
             {"path": item.path, "checked": item.checked} for item in review.coverage
         ]
+    if review.same_provider:
+        data["same_provider"] = True
     _write_json(path, data)
 
 

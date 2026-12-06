@@ -241,8 +241,10 @@ def test_review_and_finding() -> None:
         "verdict",
         "findings",
         "coverage",
+        "same_provider",
     }
     assert review.findings == (finding,)
+    assert review.same_provider is False
 
 
 def test_review_findings_default_to_empty() -> None:

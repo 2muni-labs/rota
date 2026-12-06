@@ -10,14 +10,23 @@ import time
 import tomllib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
 from rota import config, gate, gitops, proxy, results, runner, store
 from rota.config import Config, Target, TargetPaths
 from rota.lanes import base, codex
-from rota.models import Lane, Review, Severity, Task, TaskState, Verdict
+from rota.models import (
+    Effort,
+    Lane,
+    Review,
+    Reviewer,
+    Severity,
+    Task,
+    TaskState,
+    Verdict,
+)
 from rota.redact import RedactionError, redact
 
 OVERRIDE_LABEL = "review-overridden"
@@ -25,6 +34,22 @@ OVERRIDE_LABEL = "review-overridden"
 # The CLI supplies the recorded Codex model.
 REVIEW_EFFORT = "medium"
 OVERRIDE_HEADING = "## Review BLOCK overridden"
+
+
+def codex_review_effort(task: Task) -> str:
+    """Return the Codex review effort for a task.
+
+    Lane B: low->medium, medium->high, high->xhigh, xhigh->high.
+    Lanes C and D, or no effort: REVIEW_EFFORT.
+    """
+    if task.lane is not Lane.B or task.effort is None:
+        return REVIEW_EFFORT
+    return {
+        Effort.LOW: Effort.MEDIUM,
+        Effort.MEDIUM: Effort.HIGH,
+        Effort.HIGH: Effort.XHIGH,
+        Effort.XHIGH: Effort.HIGH,
+    }[task.effort].value
 
 
 class ReviewFlowError(Exception):
@@ -239,6 +264,7 @@ def save_review(
     target: Target,
     main_ref: str,
     triage_file: Path | None = None,
+    expected_reviewer: Reviewer | None = None,
 ) -> TaskState:
     """Validate and store a review, and move the task out of reviewing."""
     task = store.get_task(conn, task_id)
@@ -248,6 +274,12 @@ def save_review(
         review = results.review_from_text(text, task_id)
     except results.ReportError as exc:
         raise ReviewFlowError("Invalid review") from exc
+    if expected_reviewer is not None and review.reviewer is not expected_reviewer:
+        raise ReviewFlowError("Unexpected reviewer")
+    review = replace(
+        review,
+        same_provider=task.lane is Lane.B and review.reviewer is Reviewer.CODEX_REVIEW,
+    )
     if review.verdict is Verdict.PASS:
         required = changed_safety_files(task, target, main_ref)
         if missing := missing_coverage(review, required):
@@ -387,12 +419,10 @@ def run_codex_review(
     rota_home: Path,
     timeout_sec: int | None = None,
 ) -> ReviewRun:
-    """Review a Claude implementation with codex exec and save a valid review."""
+    """Review an implementation with codex exec and save a valid review."""
     task = store.get_task(conn, task_id)
     if task is None or task.state is not TaskState.REVIEWING:
         raise ReviewFlowError("Task must exist and be reviewing")
-    if task.lane not in (Lane.C, Lane.D):
-        raise ReviewFlowError("Codex can review only Claude implementations")
     if not task.worktree or not (worktree := Path(task.worktree)).is_dir():
         raise ReviewFlowError("Task worktree must be a directory")
     spec_path = paths.tasks / f"{task_id}.md"
@@ -532,6 +562,7 @@ def run_codex_review(
                     rota_home=rota_home,
                     target=target,
                     main_ref=main_ref,
+                    expected_reviewer=Reviewer.CODEX_REVIEW,
                 )
             except OSError, UnicodeError, ReviewFlowError:
                 return finish(ReviewOutcome.INVALID, exit_code)
