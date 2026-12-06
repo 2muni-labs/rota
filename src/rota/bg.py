@@ -1,12 +1,21 @@
 """Run rota commands in the background and queue a notice when they end (5.6)."""
 
+import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+from rota import config, store
+
 ALLOWED: Final = ("run", "wait", "review", "explore")
+WORKER_CODE: Final = (
+    "import sys; from rota import bg; sys.exit(bg.worker_main(sys.argv[1:]))"
+)
+CHILD_CODE: Final = "import sys; from rota import cli; sys.exit(cli.main(sys.argv[1:]))"
 
 
 class BgNotAllowedError(ValueError):
@@ -14,19 +23,49 @@ class BgNotAllowedError(ValueError):
 
 
 def validate(argv: Sequence[str]) -> None:
-    raise NotImplementedError
+    if len(argv) < 2 or argv[0] != "rota" or argv[1] not in ALLOWED:
+        raise BgNotAllowedError(
+            "rota bg는 rota run, wait, review, explore만 실행합니다."
+        )
 
 
 def bg_dir(rota_home: Path, target: str) -> Path:
-    raise NotImplementedError
+    return config.target_paths(rota_home, target).root / "bg"
+
+
+def _mkdir_private(directory: Path) -> None:
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError:
+        _mkdir_private(directory.parent)
+        directory.mkdir(mode=0o700, exist_ok=True)
 
 
 def allocate(directory: Path) -> tuple[int, Path]:
-    raise NotImplementedError
+    _mkdir_private(directory)
+    highest = max(
+        (
+            int(path.stem)
+            for path in directory.glob("*.out")
+            if path.stem.isascii() and path.stem.isdecimal()
+        ),
+        default=0,
+    )
+    bg_id = highest + 1
+    while True:
+        out_path = directory / f"{bg_id}.out"
+        try:
+            descriptor = os.open(out_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            bg_id += 1
+            continue
+        os.close(descriptor)
+        return bg_id, out_path
 
 
 def notice_text(bg_id: int, argv: Sequence[str], out_path: Path) -> str:
-    raise NotImplementedError
+    subject = next((arg for arg in argv[2:] if not arg.startswith("-")), "-")
+    return f"[rota-notice] bg {bg_id} {argv[1]} {subject} 종료, 출력: {out_path}"
 
 
 def launch(
@@ -37,7 +76,26 @@ def launch(
     environ: Mapping[str, str],
     popen: Callable[..., object] = subprocess.Popen,
 ) -> tuple[int, Path]:
-    raise NotImplementedError
+    validate(argv)
+    bg_id, out_path = allocate(bg_dir(rota_home, target))
+    popen(
+        [
+            sys.executable,
+            "-c",
+            WORKER_CODE,
+            target,
+            str(bg_id),
+            str(out_path),
+            *argv[1:],
+        ],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        env=dict(environ),
+    )
+    return bg_id, out_path
 
 
 def _now() -> datetime:
@@ -55,8 +113,40 @@ def run_worker(
     run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     now: Callable[[], datetime] = _now,
 ) -> int:
-    raise NotImplementedError
+    with out_path.open("ab") as output:
+        try:
+            completed = run(
+                [sys.executable, "-c", CHILD_CODE, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                env=dict(environ),
+            )
+        except OSError:
+            exit_code = 127
+        else:
+            exit_code = completed.returncode
+
+    with closing(store.connect(config.state_db_path(rota_home))) as conn:
+        store.insert_notice(
+            conn,
+            target=target,
+            text=notice_text(bg_id, ["rota", *args], out_path),
+            bg_id=bg_id,
+            exit_code=exit_code,
+            out_path=str(out_path),
+            created_at=now().isoformat(),
+        )
+    return exit_code
 
 
 def worker_main(argv: Sequence[str]) -> int:
-    raise NotImplementedError
+    target, bg_id, out_path, *args = argv
+    return run_worker(
+        target,
+        int(bg_id),
+        Path(out_path),
+        args,
+        rota_home=config.rota_home(os.environ),
+        environ=os.environ,
+    )

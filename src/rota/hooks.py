@@ -1,4 +1,4 @@
-"""Claude Code hook runner and fail-open handlers other than PreToolUse."""
+"""Hook runner and fail-open handlers other than PreToolUse."""
 
 import io
 import json
@@ -470,7 +470,31 @@ def handle_codex_stop(
     stdin_text: str, environ: Mapping[str, str], *, now: datetime | None = None
 ) -> str:
     """Codex Stop: end the wait, deliver queued notices or start an idle wait."""
-    raise NotImplementedError
+    try:
+        if now is None:
+            now = datetime.now(UTC)
+        payload = _payload(stdin_text)
+        end_wait(environ, payload, note="stop", now=now)
+        target = environ.get("ROTA_TARGET")
+        if target and payload.get("stop_hook_active") is not True:
+            path = config.state_db_path(config.rota_home(environ))
+            if path.exists():
+                with closing(store.connect(path)) as conn:
+                    notices = store.claim_notices(
+                        conn, target=target, at=now.isoformat()
+                    )
+                if notices:
+                    return json.dumps(
+                        {
+                            "decision": "block",
+                            "reason": "\n".join(notice.text for notice in notices),
+                        },
+                        ensure_ascii=False,
+                    )
+        start_wait(environ, payload, note="idle_stop", now=now)
+    except Exception as exc:
+        _log(environ, now, "stop", type(exc).__name__)
+    return ""
 
 
 def run_hook(name: str, *, agent: str | None = None) -> int:
@@ -501,6 +525,8 @@ def run_hook(name: str, *, agent: str | None = None) -> int:
             output = guard.handle(stdin_text, os.environ, agent=agent)
         elif name == "pre-patch":
             output = guard.handle_patch(stdin_text, os.environ)
+        elif name == "stop" and agent == "codex":
+            output = handle_codex_stop(stdin_text, os.environ)
         elif name in END_HOOKS:
             output = handle_wait_end(stdin_text, os.environ, hook=name)
         else:
