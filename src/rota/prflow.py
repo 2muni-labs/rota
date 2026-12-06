@@ -8,7 +8,7 @@ from pathlib import Path
 from rota import gate, github, gitops, results, store
 from rota.config import Target
 from rota.gate import GateReport
-from rota.models import Gate, TaskState, Verdict
+from rota.models import Gate, Grade, TaskState, Verdict
 from rota.render import build_body, review_packet
 from rota.review import (
     OVERRIDE_LABEL,
@@ -58,9 +58,7 @@ def user_check(
     same_provider_high: bool = False,
 ) -> bool:
     """Return True if the pull request needs the user's own check."""
-    if same_provider_high:
-        raise NotImplementedError
-    if overridden:
+    if overridden or same_provider_high:
         return True
     safety = tuple(s.removesuffix("/**").removesuffix("/") for s in safety_paths)
     return any(
@@ -231,6 +229,15 @@ def open_pull_request(
     store.update_task(conn, spec.id, pushed_sha=head)
 
     changed = gitops.changed_paths(worktree, main_ref)
+    same_provider = review is not None and review.same_provider
+    same_provider_high = same_provider and task.grade in (Grade.L3, Grade.L3R)
+    needs_user_check = user_check(
+        changed,
+        target.safety_paths,
+        overridden=False,
+        same_provider_high=same_provider_high,
+    )
+    same_provider_user_check = same_provider and needs_user_check
     adopted = False
     if not task.pr_url or new_attempt:
         gate_results = store.gate_results(conn, spec.id, task.attempt)
@@ -258,6 +265,7 @@ def open_pull_request(
                         modify=spec.modify,
                         gates=gate_results,
                         review=review,
+                        same_provider_user_check=same_provider_user_check,
                     ),
                 )
             )
@@ -289,6 +297,7 @@ def open_pull_request(
                 modify=spec.modify,
                 gates=gate_results,
                 review=review,
+                same_provider_user_check=same_provider_user_check,
             ),
         )
         body += _tests_section(conn, spec.id, task.attempt)
@@ -325,9 +334,7 @@ def open_pull_request(
     return PullRequestReport(
         state=TaskState.PR_OPEN,
         pr_url=url,
-        user_check=user_check(
-            changed, target.safety_paths, overridden=triage is not None
-        ),
+        user_check=needs_user_check or triage is not None,
         adopted=adopted,
     )
 

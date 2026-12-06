@@ -194,28 +194,27 @@ def review_packet(
     same_provider_user_check: bool = False,
 ) -> str:
     """Return the fixed-format review packet that the scheduled tasks read."""
-    if same_provider_user_check:
-        raise NotImplementedError
     gate_status = dict.fromkeys((Gate.G1, Gate.G2, Gate.G3), "not run")
     for result in gates:
         name = Gate.G2 if result.gate == Gate.G2_PRE_PR else result.gate
         gate_status[name] = "passed" if result.passed else "failed"
-    return "\n".join(
-        [
-            "## Review packet",
-            "",
-            f"- task_id: `{task.id}`",
-            f"- grade: {task.grade}",
-            f"- lane: {task.lane}",
-            f"- purpose: {purpose_line(body)}",
-            "- modify: " + ", ".join(f"`{path}`" for path in modify),
-            "- gates: "
-            + ", ".join(
-                f"{name} {gate_status[name]}" for name in (Gate.G1, Gate.G2, Gate.G3)
-            ),
-            f"- review: {_review_summary(review)}",
-        ]
-    )
+    lines = [
+        "## Review packet",
+        "",
+        f"- task_id: `{task.id}`",
+        f"- grade: {task.grade}",
+        f"- lane: {task.lane}",
+        f"- purpose: {purpose_line(body)}",
+        "- modify: " + ", ".join(f"`{path}`" for path in modify),
+        "- gates: "
+        + ", ".join(
+            f"{name} {gate_status[name]}" for name in (Gate.G1, Gate.G2, Gate.G3)
+        ),
+        f"- review: {_review_summary(review)}",
+    ]
+    if same_provider_user_check:
+        lines.append("- user_check: 같은 계열 모델 리뷰, 사용자 확인 필요")
+    return "\n".join(lines)
 
 
 def build_body(
