@@ -25,6 +25,10 @@
         }
       }
     },
+    "same_provider": {
+      "description": "Set by rota, not the reviewer: true when a Codex review checked a Codex (lane B) implementation, so the user checks L3 and above and safety-path changes (ADR 0049 D6). Only with reviewer codex-review. Absent means false.",
+      "type": "boolean"
+    },
     "coverage": {
       "description": "What the reviewer read, one item per file. A PASS needs an item for every changed safety-path file (ADR 0035).",
       "type": "array",
