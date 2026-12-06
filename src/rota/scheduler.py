@@ -287,6 +287,10 @@ def dispatch(
     skip_claude: bool = False,
 ) -> Decision:
     """Record a prepared task's test commit, then judge it."""
+    if skip_claude and spec.lane in (Lane.C, Lane.D):
+        raise LaneUnavailableError(
+            f"{spec.lane} 레인 작업을 배분하려면 Claude 경로를 설정해야 합니다."
+        )
     task = store.get_task(conn, spec.id)
     if task is None:
         raise store.TaskNotFoundError(spec.id)

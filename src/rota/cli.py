@@ -1014,6 +1014,8 @@ def _execute(
                 tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
                 rota_version=importlib.metadata.version("rota"),
             )
+        except config.MainAgentInvalidError:
+            raise
         except (config.ConfigError, versions.VersionsError) as exc:
             return 64, {"ok": False, "error": "config", "message": str(exc)}
     if args.command == "events":
@@ -1644,7 +1646,10 @@ def _command(
     if command in {"dispatch", "retry", "resume"}:
         if command == "dispatch":
             decision = scheduler.dispatch(
-                conn, _load_spec(paths, task_id), **scheduling
+                conn,
+                _load_spec(paths, task_id),
+                skip_claude=settings.skip_claude,
+                **scheduling,
             )
         elif command == "retry":
             decision = lifecycle.retry_task(conn, task_id, paths=paths, **scheduling)
@@ -1839,6 +1844,12 @@ def main(argv: list[str] | None = None) -> int:
                 "error": "usage",
                 "message": f"인자 또는 환경 변수가 잘못되었습니다: {exc}",
             }
+        except config.MainAgentInvalidError as exc:
+            code = 64
+            output = {"ok": False, "error": "main_agent_invalid", "message": str(exc)}
+        except scheduler.LaneUnavailableError as exc:
+            code = 64
+            output = {"ok": False, "error": "lane_unavailable", "message": str(exc)}
         except (
             lifecycle.LifecycleError,
             review.ReviewFlowError,
