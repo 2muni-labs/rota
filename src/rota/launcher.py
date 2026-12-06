@@ -8,11 +8,12 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
-from rota import latest, selfcheck, versions
+from rota import latest, selfcheck, store, versions
 from rota.config import Target, target_paths
 
 MAIN_MODEL: Final = "opus"
@@ -560,4 +561,12 @@ def wait_for_session_start(
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Wait until the target's new session records session_start (5.6)."""
-    raise NotImplementedError
+    deadline = monotonic() + timeout
+    while True:
+        expired = monotonic() >= deadline
+        with closing(store.connect(db_path)) as conn:
+            if store.session_started(conn, target=target, after_id=after_id):
+                return True
+        if expired:
+            return False
+        sleep(interval)

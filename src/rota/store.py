@@ -928,9 +928,16 @@ def claim_notices(
 
 def max_event_id(conn: sqlite3.Connection) -> int:
     """Return the largest events id, or 0 without events."""
-    raise NotImplementedError
+    return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
 
 
 def session_started(conn: sqlite3.Connection, *, target: str, after_id: int) -> bool:
     """Return whether a session_start event of the target came after after_id."""
-    raise NotImplementedError
+    return (
+        conn.execute(
+            "SELECT 1 FROM events WHERE kind = 'session_start' AND target = ? "
+            "AND id > ? LIMIT 1",
+            (target, after_id),
+        ).fetchone()
+        is not None
+    )
