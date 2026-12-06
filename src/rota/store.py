@@ -924,3 +924,13 @@ def claim_notices(
             if cursor.rowcount:
                 claimed.append(replace(notice, delivered_at=at))
     return tuple(claimed)
+
+
+def max_event_id(conn: sqlite3.Connection) -> int:
+    """Return the largest events id, or 0 without events."""
+    raise NotImplementedError
+
+
+def session_started(conn: sqlite3.Connection, *, target: str, after_id: int) -> bool:
+    """Return whether a session_start event of the target came after after_id."""
+    raise NotImplementedError

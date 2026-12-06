@@ -1996,3 +1996,47 @@ def test_concurrent_claims_deliver_each_notice_once(db_path: Path) -> None:
         thread.join()
     assert errors == []
     assert sorted(claimed) == ids
+
+
+# session_start after an event id (m-open-codex)
+
+
+def test_max_event_id_is_zero_without_events(conn: sqlite3.Connection) -> None:
+    assert store.max_event_id(conn) == 0
+
+
+def main_event(
+    conn: sqlite3.Connection, kind: str = "session_start", target: str = "a"
+) -> int:
+    return store.record_main_event(
+        conn, kind=kind, target=target, actor="hook", at="2026-12-07T00:00:00+00:00"
+    )
+
+
+def test_max_event_id_follows_every_event(conn: sqlite3.Connection) -> None:
+    first = main_event(conn)
+    assert store.max_event_id(conn) == first
+    wait = store.record_wait(
+        conn,
+        kind="wait_start",
+        target="a",
+        session_id="s1",
+        note="idle_stop",
+        at="2026-12-07T00:00:01+00:00",
+    )
+    assert store.max_event_id(conn) == wait > first
+
+
+def test_session_started_needs_a_later_session_start_of_the_target(
+    conn: sqlite3.Connection,
+) -> None:
+    old = main_event(conn)
+    assert store.session_started(conn, target="a", after_id=old - 1) is True
+    assert store.session_started(conn, target="a", after_id=old) is False
+    main_event(conn, target="b")
+    main_event(conn, kind="resume_spawned")
+    assert store.session_started(conn, target="a", after_id=old) is False
+    new = main_event(conn)
+    assert store.session_started(conn, target="a", after_id=old) is True
+    assert store.session_started(conn, target="a", after_id=new) is False
+    assert store.session_started(conn, target="c", after_id=0) is False
