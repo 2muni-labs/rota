@@ -59,6 +59,16 @@ from rota.store import (
 THREADS = 8
 
 EXPECTED_COLUMNS = {
+    "notices": {
+        "id",
+        "target",
+        "text",
+        "bg_id",
+        "exit_code",
+        "out_path",
+        "created_at",
+        "delivered_at",
+    },
     "pauses": {"reason", "since", "note"},
     "doctor_checks": {"target", "item", "level", "detail", "at"},
     "tasks": {
@@ -1868,7 +1878,121 @@ def test_record_main_event_refuses_other_kinds(
 
 
 def test_v10_migration_is_the_cancelled_at_column_only() -> None:
-    assert len(store.MIGRATIONS) == 10
+    assert len(store.MIGRATIONS) == 11
     assert store.MIGRATIONS[9] == (
         "ALTER TABLE tracking_records ADD COLUMN cancelled_at TEXT",
     )
+
+
+# notices (technical design 5.6, m-notice-bg)
+
+
+def test_v11_migration_adds_the_notices_table_only() -> None:
+    assert len(store.MIGRATIONS) == 11
+    [statement] = store.MIGRATIONS[10]
+    assert statement.lstrip().startswith("CREATE TABLE notices")
+
+
+def test_a_v10_database_keeps_its_rows_and_gains_notices(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path, isolation_level=None)
+    for version in range(10):
+        for statement in store.MIGRATIONS[version]:
+            old.execute(statement)
+    old.execute("PRAGMA user_version = 10")
+    old.execute("INSERT INTO pauses (reason, since, note) VALUES ('x', 't', 'kept')")
+    old.close()
+    conn = connect(path)
+    assert user_version(conn) == 11
+    assert conn.execute("SELECT note FROM pauses").fetchall() == [("kept",)]
+    assert conn.execute("SELECT COUNT(*) FROM notices").fetchone() == (0,)
+    conn.close()
+    again = connect(path)
+    assert user_version(again) == 11
+    again.close()
+
+
+def notice(conn: sqlite3.Connection, target: str = "a", n: int = 1) -> int:
+    return store.insert_notice(
+        conn,
+        target=target,
+        text=f"[rota-notice] bg {n} run t 종료, 출력: /x/{n}.out",
+        created_at=f"2026-12-07T00:00:0{n}+00:00",
+        bg_id=n,
+        exit_code=0,
+        out_path=f"/x/{n}.out",
+    )
+
+
+def test_insert_and_pending_notices(conn: sqlite3.Connection) -> None:
+    first = notice(conn, n=1)
+    second = notice(conn, n=2)
+    notice(conn, target="b", n=3)
+    daily = store.insert_notice(
+        conn,
+        target="a",
+        text="[rota-notice] daily",
+        created_at="2026-12-07T08:57:00+09:00",
+    )
+    pending = store.pending_notices(conn, target="a")
+    assert [item.id for item in pending] == [first, second, daily]
+    assert pending[0] == store.Notice(
+        id=first,
+        target="a",
+        text="[rota-notice] bg 1 run t 종료, 출력: /x/1.out",
+        bg_id=1,
+        exit_code=0,
+        out_path="/x/1.out",
+        created_at="2026-12-07T00:00:01+00:00",
+        delivered_at=None,
+    )
+    assert (pending[2].bg_id, pending[2].exit_code, pending[2].out_path) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_claim_notices_delivers_once(conn: sqlite3.Connection) -> None:
+    first = notice(conn, n=1)
+    notice(conn, target="b", n=2)
+    claimed = store.claim_notices(conn, target="a", at="2026-12-07T01:00:00+00:00")
+    assert [(item.id, item.delivered_at) for item in claimed] == [
+        (first, "2026-12-07T01:00:00+00:00")
+    ]
+    assert store.claim_notices(conn, target="a", at="2026-12-07T02:00:00+00:00") == ()
+    assert store.pending_notices(conn, target="a") == ()
+    assert [item.target for item in store.pending_notices(conn, target="b")] == ["b"]
+
+
+def test_concurrent_claims_deliver_each_notice_once(db_path: Path) -> None:
+    setup = connect(db_path)
+    ids = [notice(setup, n=n) for n in range(1, 6)]
+    setup.close()
+    barrier = threading.Barrier(THREADS)
+    claimed: list[int] = []
+    lock = threading.Lock()
+    errors: list[BaseException] = []
+
+    def claim() -> None:
+        try:
+            conn = connect(db_path)
+            try:
+                barrier.wait()
+                got = store.claim_notices(
+                    conn, target="a", at="2026-12-07T01:00:00+00:00"
+                )
+            finally:
+                conn.close()
+            with lock:
+                claimed.extend(item.id for item in got)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=claim) for _ in range(THREADS)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert sorted(claimed) == ids

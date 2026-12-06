@@ -5,7 +5,7 @@ import sqlite3
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -179,6 +179,18 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE events ADD COLUMN target TEXT",
     ),
     ("ALTER TABLE tracking_records ADD COLUMN cancelled_at TEXT",),
+    (
+        """CREATE TABLE notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target TEXT NOT NULL,
+            text TEXT NOT NULL,
+            bg_id INTEGER,
+            exit_code INTEGER,
+            out_path TEXT,
+            created_at TEXT NOT NULL,
+            delivered_at TEXT
+        )""",
+    ),
 )
 
 
@@ -838,3 +850,77 @@ def record_main_event(
             (actor, note, at, kind, session_id, target),
         )
         return cursor.lastrowid
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Notice:
+    """One row of the notices table (technical design 5.6)."""
+
+    id: int
+    target: str
+    text: str
+    bg_id: int | None
+    exit_code: int | None
+    out_path: str | None
+    created_at: str
+    delivered_at: str | None
+
+
+def insert_notice(
+    conn: sqlite3.Connection,
+    *,
+    target: str,
+    text: str,
+    created_at: str,
+    bg_id: int | None = None,
+    exit_code: int | None = None,
+    out_path: str | None = None,
+) -> int:
+    """Queue one notice and return its id."""
+    with transaction(conn):
+        cursor = conn.execute(
+            """INSERT INTO notices
+            (target, text, bg_id, exit_code, out_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)""",
+            (target, text, bg_id, exit_code, out_path, created_at),
+        )
+        return cursor.lastrowid
+
+
+def pending_notices(conn: sqlite3.Connection, *, target: str) -> tuple[Notice, ...]:
+    """Return the target's undelivered notices in id order."""
+    rows = conn.execute(
+        """SELECT id, target, text, bg_id, exit_code, out_path, created_at, delivered_at
+        FROM notices WHERE target = ? AND delivered_at IS NULL ORDER BY id""",
+        (target,),
+    )
+    return tuple(
+        Notice(
+            id=row[0],
+            target=row[1],
+            text=row[2],
+            bg_id=row[3],
+            exit_code=row[4],
+            out_path=row[5],
+            created_at=row[6],
+            delivered_at=row[7],
+        )
+        for row in rows
+    )
+
+
+def claim_notices(
+    conn: sqlite3.Connection, *, target: str, at: str
+) -> tuple[Notice, ...]:
+    """Mark the target's undelivered notices delivered and return them once."""
+    claimed: list[Notice] = []
+    with transaction(conn):
+        for notice in pending_notices(conn, target=target):
+            cursor = conn.execute(
+                """UPDATE notices SET delivered_at = ?
+                WHERE id = ? AND delivered_at IS NULL""",
+                (at, notice.id),
+            )
+            if cursor.rowcount:
+                claimed.append(replace(notice, delivered_at=at))
+    return tuple(claimed)

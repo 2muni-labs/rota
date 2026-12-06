@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rota import (
+    bg,
     config,
     credentials,
     doctor,
@@ -200,6 +201,7 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--merged", action="store_true")
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
+    commands.add_parser("bg").add_argument("argv", nargs=argparse.REMAINDER)
     commands.add_parser("next")
     commands.add_parser("notify").add_subparsers(
         dest="notify_command", required=True
@@ -637,6 +639,26 @@ def _upgrade(
     }
 
 
+def _bg(argv: list[str]) -> tuple[int, dict[str, object]]:
+    target = os.environ.get("ROTA_TARGET")
+    if not target:
+        return 64, {
+            "ok": False,
+            "error": "no_target",
+            "message": "ROTA_TARGET이 설정되지 않았습니다.",
+        }
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    rota_home, _ = _environment("bg")
+    try:
+        bg_id, out_path = bg.launch(
+            argv, target=target, rota_home=rota_home, environ=os.environ
+        )
+    except bg.BgNotAllowedError as exc:
+        return 64, {"ok": False, "error": "bg_not_allowed", "message": str(exc)}
+    return 0, {"bg_id": bg_id, "out_path": str(out_path)}
+
+
 def _handoff_done() -> tuple[int, dict[str, object]]:
     """Record the end of the main session's bundle after checking its handoff."""
     target = os.environ.get("ROTA_TARGET")
@@ -1040,6 +1062,8 @@ def _execute(
         return _upgrade(args, secrets)
     if args.command == "handoff":
         return _handoff_done()
+    if args.command == "bg":
+        return _bg(args.argv)
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
     if args.command == "explore":
