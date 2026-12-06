@@ -28,10 +28,64 @@ HUB_STALE_WARNING: Final = "허브 클론의 HEAD가 origin/main과 다릅니다
 HUB_FETCH_TIMEOUT_SEC: Final = 30
 AGENT_KEYS: Final = frozenset({"name", "description", "model", "tools"})
 SESSION_SETTINGS_NAME: Final = "claude-settings.json"
+CODEX_HOME_NAME: Final = "codex-main"
+CODEX_PROFILE: Final = "main"
+CODEX_EFFORT: Final = "high"
+INSTRUCTIONS_MAX_BYTES: Final = 64 * 1024
+
+
+def _codex_hook(command: str, timeout: int = 10) -> dict[str, object]:
+    return {"type": "command", "command": command, "timeout": timeout}
+
+
+# hooks.json of the Codex main (technical design 5.6, "훅").
+CODEX_HOOKS: Final[dict[str, object]] = {
+    "hooks": {
+        "SessionStart": [{"hooks": [_codex_hook("rota hook session-start", 30)]}],
+        "PreToolUse": [
+            {
+                "matcher": "^Bash$",
+                "hooks": [_codex_hook("rota hook pre-bash --agent codex || exit 2")],
+            },
+            {
+                "matcher": "^apply_patch$",
+                "hooks": [_codex_hook("rota hook pre-patch || exit 2")],
+            },
+        ],
+        "PostToolUse": [
+            {"matcher": ".*", "hooks": [_codex_hook("rota hook post-tool-use")]}
+        ],
+        "SubagentStop": [{"hooks": [_codex_hook("rota hook subagent-stop")]}],
+        "Stop": [{"hooks": [_codex_hook("rota hook stop --agent codex")]}],
+        "UserPromptSubmit": [{"hooks": [_codex_hook("rota hook user-prompt-submit")]}],
+        "SessionEnd": [{"hooks": [_codex_hook("rota hook session-end")]}],
+    }
+}
+
+# rules/default.rules of the Codex main (technical design 5.6, "규칙 파일").
+CODEX_RULES: Final = (
+    'prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease", '
+    '"--force-if-includes"]], decision = "forbidden", '
+    'justification = "force push is not allowed")\n'
+    'prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden", '
+    'justification = "only the user or the review tasks merge")\n'
+    'prefix_rule(pattern = ["codex"], decision = "forbidden", '
+    'justification = "run Codex through rota")\n'
+    'prefix_rule(pattern = ["rota", ["resume", "kill"]], decision = "forbidden", '
+    'justification = "only the user resumes or kills a task")\n'
+)
 
 
 class LaunchError(Exception):
     """The main session cannot be launched as asked."""
+
+
+class InstructionsTooLargeError(LaunchError):
+    """The Codex main developer instructions exceed INSTRUCTIONS_MAX_BYTES."""
+
+
+class CodexHomeUnsafeError(LaunchError):
+    """The Codex main home or its auth.json is not what rota expects."""
 
 
 @dataclass(frozen=True)
@@ -325,3 +379,31 @@ def hub_warnings(check: HubCheck, installed: str) -> tuple[str, ...]:
             f"설치된 rota {installed}가 최신 태그 v{check.latest}보다 낮습니다."
         )
     return tuple(warnings)
+
+
+def main_instructions(hub: Path, target: Target) -> str:
+    """Return the Codex main developer instructions (technical design 5.6)."""
+    raise NotImplementedError
+
+
+def write_codex_home(
+    *, codex_home: Path, user_codex_dir: Path, hub: Path, target: Target, model: str
+) -> None:
+    """Write the dedicated CODEX_HOME of the Codex main (technical design 5.6)."""
+    raise NotImplementedError
+
+
+def build_codex_plan(
+    *,
+    target: Target,
+    hub: Path,
+    rota_home: Path,
+    default_rota_home: Path,
+    codex: Path,
+    codex_home: Path,
+    selfcheck_warnings: Sequence[str],
+    dirty: bool,
+    prompt: str | None = None,
+) -> LaunchPlan:
+    """Return the launch plan of the Codex main (technical design 5.6)."""
+    raise NotImplementedError
