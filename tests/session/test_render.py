@@ -893,3 +893,18 @@ def test_doctor_state_ignores_an_unreadable_run(unreadable: str) -> None:
 def test_doctor_state_is_stale_when_no_run_is_readable() -> None:
     checks = [doctor_check("garbage"), doctor_check("2026-11-05T11:55:00", item="b")]
     assert doctor_state(checks, NOW) == {"last_at": None, "stale": True}
+
+
+# same-provider line (technical design 5.6, m-review-local)
+
+
+def test_the_packet_has_no_same_provider_line_by_default() -> None:
+    assert "- user_check:" not in packet()
+    assert packet() == packet(same_provider_user_check=False)
+
+
+def test_the_same_provider_line_follows_the_review_line() -> None:
+    lines = packet(same_provider_user_check=True).split("\n")
+    review_at = next(i for i, line in enumerate(lines) if line.startswith("- review: "))
+    assert lines[review_at + 1] == "- user_check: 같은 계열 모델 리뷰, 사용자 확인 필요"
+    assert lines[: review_at + 1] == packet().split("\n")

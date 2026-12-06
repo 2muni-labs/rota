@@ -178,6 +178,7 @@ class Review:
     verdict: Verdict
     findings: tuple[Finding, ...] = ()
     coverage: tuple[Coverage, ...] = ()
+    same_provider: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

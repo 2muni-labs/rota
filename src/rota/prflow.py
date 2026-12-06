@@ -51,9 +51,15 @@ class UpdateReport:
 
 
 def user_check(
-    changed: Iterable[str], safety_paths: Iterable[str], *, overridden: bool
+    changed: Iterable[str],
+    safety_paths: Iterable[str],
+    *,
+    overridden: bool,
+    same_provider_high: bool = False,
 ) -> bool:
     """Return True if the pull request needs the user's own check."""
+    if same_provider_high:
+        raise NotImplementedError
     if overridden:
         return True
     safety = tuple(s.removesuffix("/**").removesuffix("/") for s in safety_paths)

@@ -3317,3 +3317,97 @@ def test_the_update_gates_get_the_given_limit(
     assert report.state is TaskState.PR_OPEN
     assert report.gates is not None and report.gates.passed
     assert limits == [3600]
+
+
+# same-provider review (technical design 5.6, m-review-local)
+
+SAME_PROVIDER_LINE = "- user_check: 같은 계열 모델 리뷰, 사용자 확인 필요"
+
+
+def same_provider_review() -> Review:
+    return Review(
+        task_id=TASK,
+        reviewer=Reviewer.CODEX_REVIEW,
+        verdict=Verdict.PASS,
+        same_provider=True,
+    )
+
+
+def cross_review() -> Review:
+    return Review(task_id=TASK, reviewer=Reviewer.CODEX_REVIEW, verdict=Verdict.PASS)
+
+
+def test_user_check_is_true_for_a_same_provider_high_grade() -> None:
+    assert user_check((), (), overridden=False, same_provider_high=True) is True
+    assert user_check((), (), overridden=False, same_provider_high=False) is False
+    assert user_check((), (), overridden=False) is False
+
+
+@pytest.mark.parametrize("grade", [Grade.L3, Grade.L3R])
+def test_a_same_provider_review_of_l3_work_is_a_user_check(
+    conn: sqlite3.Connection,
+    repo: Path,
+    worktree: Path,
+    test_sha: str,
+    implemented: str,
+    tmp_path: Path,
+    hub: FakeGitHub,
+    grade: Grade,
+) -> None:
+    add_ready_task(conn, worktree, test_sha, grade=grade)
+    write_review(tmp_path / "reviews" / "feat-x.json", same_provider_review())
+    report = open_pr(conn, repo, tmp_path)
+    assert report.state is TaskState.PR_OPEN
+    assert report.user_check is True
+    body = str(hub.created[0]["body"])
+    assert SAME_PROVIDER_LINE + "\n" in body
+
+
+def test_a_same_provider_review_of_l2_work_is_not_a_user_check(
+    conn: sqlite3.Connection,
+    repo: Path,
+    worktree: Path,
+    test_sha: str,
+    implemented: str,
+    tmp_path: Path,
+    hub: FakeGitHub,
+) -> None:
+    add_ready_task(conn, worktree, test_sha, grade=Grade.L2)
+    write_review(tmp_path / "reviews" / "feat-x.json", same_provider_review())
+    report = open_pr(conn, repo, tmp_path)
+    assert report.user_check is False
+    assert SAME_PROVIDER_LINE not in str(hub.created[0]["body"])
+
+
+def test_a_same_provider_review_of_a_safety_path_change_gets_the_line(
+    conn: sqlite3.Connection,
+    repo: Path,
+    worktree: Path,
+    test_sha: str,
+    implemented: str,
+    tmp_path: Path,
+    hub: FakeGitHub,
+) -> None:
+    add_ready_task(conn, worktree, test_sha, grade=Grade.L2)
+    write_review(tmp_path / "reviews" / "feat-x.json", same_provider_review())
+    report = open_pr(
+        conn, repo, tmp_path, target=make_target(repo, safety_paths=("src/app.py",))
+    )
+    assert report.user_check is True
+    assert SAME_PROVIDER_LINE + "\n" in str(hub.created[0]["body"])
+
+
+def test_a_cross_review_of_l3_work_is_not_a_user_check(
+    conn: sqlite3.Connection,
+    repo: Path,
+    worktree: Path,
+    test_sha: str,
+    implemented: str,
+    tmp_path: Path,
+    hub: FakeGitHub,
+) -> None:
+    add_ready_task(conn, worktree, test_sha, grade=Grade.L3)
+    write_review(tmp_path / "reviews" / "feat-x.json", cross_review())
+    report = open_pr(conn, repo, tmp_path)
+    assert report.user_check is False
+    assert SAME_PROVIDER_LINE not in str(hub.created[0]["body"])

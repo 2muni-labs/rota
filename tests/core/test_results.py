@@ -623,3 +623,51 @@ def test_module_imports_only_the_standard_library_and_models() -> None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 assert alias.name.split(".")[0] != "rota"
+
+
+# same_provider (technical design 5.6, m-review-local)
+
+CODEX_REVIEW = {**VALID_REVIEW, "reviewer": "codex-review"}
+
+
+def test_same_provider_defaults_to_false() -> None:
+    assert parse_review(CODEX_REVIEW, TASK).same_provider is False
+    assert parse_review(VALID_REVIEW, TASK).same_provider is False
+
+
+def test_same_provider_true_with_codex_review_is_parsed() -> None:
+    review = parse_review({**CODEX_REVIEW, "same_provider": True}, TASK)
+    assert review.same_provider is True
+    assert review.reviewer is Reviewer.CODEX_REVIEW
+
+
+def test_same_provider_false_is_accepted() -> None:
+    assert (
+        parse_review({**CODEX_REVIEW, "same_provider": False}, TASK).same_provider
+        is False
+    )
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", None, [True]])
+def test_same_provider_must_be_a_boolean(value: object) -> None:
+    with pytest.raises(ReportError):
+        parse_review({**CODEX_REVIEW, "same_provider": value}, TASK)
+
+
+def test_same_provider_true_needs_a_codex_review() -> None:
+    with pytest.raises(ReportError):
+        parse_review({**VALID_REVIEW, "same_provider": True}, TASK)
+
+
+def test_same_provider_round_trips(tmp_path: Path) -> None:
+    review = parse_review({**CODEX_REVIEW, "same_provider": True}, TASK)
+    path = tmp_path / "r.json"
+    write_review(path, review)
+    assert json.loads(path.read_text(encoding="utf-8"))["same_provider"] is True
+    assert load_review(path, TASK) == review
+
+
+def test_write_review_omits_a_false_same_provider(tmp_path: Path) -> None:
+    path = tmp_path / "r.json"
+    write_review(path, parse_review(CODEX_REVIEW, TASK))
+    assert "same_provider" not in json.loads(path.read_text(encoding="utf-8"))

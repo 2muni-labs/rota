@@ -27,6 +27,15 @@ REVIEW_EFFORT = "medium"
 OVERRIDE_HEADING = "## Review BLOCK overridden"
 
 
+def codex_review_effort(task: Task) -> str:
+    """Return the Codex review effort for a task.
+
+    Lane B: low->medium, medium->high, high->xhigh, xhigh->high.
+    Lanes C and D, or no effort: REVIEW_EFFORT.
+    """
+    raise NotImplementedError
+
+
 class ReviewFlowError(Exception):
     """A review or triage was refused. The task's state did not change."""
 

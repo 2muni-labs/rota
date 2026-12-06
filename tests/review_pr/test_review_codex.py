@@ -14,6 +14,7 @@ import pytest
 from rota import proxy, results, runner
 from rota.config import TargetPaths
 from rota.models import (
+    Effort,
     Finding,
     Grade,
     Lane,
@@ -27,9 +28,11 @@ from rota.models import (
 from rota.redact import redact
 from rota.render import build_body
 from rota.review import (
+    REVIEW_EFFORT,
     ReviewFlowError,
     ReviewOutcome,
     ReviewRun,
+    codex_review_effort,
     next_review_log,
     review_prompt,
     run_codex_review,
@@ -146,7 +149,7 @@ def test_a_task_that_is_not_reviewing_is_refused(
     assert_untouched(paths, conn)
 
 
-def test_a_codex_implementation_is_not_reviewed_by_codex(
+def test_a_codex_implementation_is_reviewed_as_same_provider(
     conn: sqlite3.Connection,
     repo: Path,
     paths: TargetPaths,
@@ -154,10 +157,26 @@ def test_a_codex_implementation_is_not_reviewed_by_codex(
     tmp_path: Path,
 ) -> None:
     reviewing_task(conn, repo, paths, tmp_path, lane=Lane.B)
-    with pytest.raises(ReviewFlowError):
-        review(conn, repo, paths, home, "review_pass")
-    assert task_of(conn).state is TaskState.REVIEWING
-    assert_untouched(paths, conn)
+    result = review(conn, repo, paths, home, "review_pass")
+    assert result.outcome is ReviewOutcome.SAVED
+    assert task_of(conn).state is TaskState.READY
+    saved = results.load_review(paths.review_path(TASK), TASK)
+    assert saved.reviewer is Reviewer.CODEX_REVIEW
+    assert saved.same_provider is True
+
+
+def test_a_codex_implementation_block_moves_to_judging(
+    conn: sqlite3.Connection,
+    repo: Path,
+    paths: TargetPaths,
+    home: Path,
+    tmp_path: Path,
+) -> None:
+    reviewing_task(conn, repo, paths, tmp_path, lane=Lane.B)
+    result = review(conn, repo, paths, home, "review_block")
+    assert result.outcome is ReviewOutcome.SAVED
+    assert task_of(conn).state is TaskState.JUDGING
+    assert results.load_review(paths.review_path(TASK), TASK).same_provider is True
 
 
 def test_an_interactive_claude_implementation_is_reviewed(
@@ -916,3 +935,63 @@ def test_a_timed_out_review_stops_a_child_in_its_own_session(
     )
     assert result.outcome is ReviewOutcome.TIMEOUT
     assert wait_until_dead(int(pid_file.read_text(encoding="utf-8")))
+
+
+# same_provider and review effort (technical design 5.6, m-review-local)
+
+
+@pytest.mark.parametrize("lane", [Lane.C, Lane.D])
+def test_a_claude_implementation_review_is_not_same_provider(
+    conn: sqlite3.Connection,
+    repo: Path,
+    paths: TargetPaths,
+    home: Path,
+    tmp_path: Path,
+    lane: Lane,
+) -> None:
+    reviewing_task(conn, repo, paths, tmp_path, lane=lane)
+    assert review(conn, repo, paths, home, "review_pass").outcome is ReviewOutcome.SAVED
+    assert results.load_review(paths.review_path(TASK), TASK).same_provider is False
+    saved = json.loads(paths.review_path(TASK).read_text(encoding="utf-8"))
+    assert "same_provider" not in saved
+
+
+def effort_task(lane: Lane, effort: Effort | None) -> Task:
+    return Task(
+        id=TASK,
+        target="sample",
+        title="t",
+        grade=Grade.L3,
+        lane=lane,
+        model="m",
+        effort=effort,
+        state=TaskState.REVIEWING,
+        timeout_sec=60,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+@pytest.mark.parametrize(
+    ("effort", "expected"),
+    [
+        (Effort.LOW, "medium"),
+        (Effort.MEDIUM, "high"),
+        (Effort.HIGH, "xhigh"),
+        (Effort.XHIGH, "high"),
+    ],
+)
+def test_lane_b_review_effort_differs_from_the_implementation(
+    effort: Effort, expected: str
+) -> None:
+    assert codex_review_effort(effort_task(Lane.B, effort)) == expected
+
+
+@pytest.mark.parametrize("lane", [Lane.C, Lane.D])
+def test_claude_lanes_keep_the_cross_review_effort(lane: Lane) -> None:
+    assert codex_review_effort(effort_task(lane, Effort.HIGH)) == REVIEW_EFFORT
+    assert codex_review_effort(effort_task(lane, None)) == REVIEW_EFFORT
+
+
+def test_lane_b_without_an_effort_uses_the_cross_review_effort() -> None:
+    assert codex_review_effort(effort_task(Lane.B, None)) == REVIEW_EFFORT

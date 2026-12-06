@@ -191,8 +191,11 @@ def review_packet(
     modify: Iterable[str],
     gates: Iterable[GateResult],
     review: Review | None,
+    same_provider_user_check: bool = False,
 ) -> str:
     """Return the fixed-format review packet that the scheduled tasks read."""
+    if same_provider_user_check:
+        raise NotImplementedError
     gate_status = dict.fromkeys((Gate.G1, Gate.G2, Gate.G3), "not run")
     for result in gates:
         name = Gate.G2 if result.gate == Gate.G2_PRE_PR else result.gate
