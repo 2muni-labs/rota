@@ -7682,3 +7682,54 @@ def test_open_refuses_hub_settings_that_are_not_an_object(
     assert_error(rota("open", TARGET), USAGE, "refused")
     assert all(call[0] != "open" for t in terminals for call in t.calls)
     assert not (env.paths.root / "claude-settings.json").exists()
+
+
+# [main] agent and lane_unavailable (technical design 5.6, m-main-agent-config)
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_lane_unavailable_for_lane_c_with_a_codex_main(
+    rota: Call, env: Env
+) -> None:
+    commit_tests(prepare(rota, env, spec_text(lane="C")))
+    write(env.rota_home / "config", '[main]\nagent = "codex"\n')
+    assert_error(rota("dispatch", TASK, unchecked=True), USAGE, "lane_unavailable")
+    assert state_of(env) is TaskState.PREPARED
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_lane_c_still_works_when_claude_is_configured(
+    rota: Call, env: Env
+) -> None:
+    commit_tests(prepare(rota, env, spec_text(lane="C")))
+    write(
+        env.rota_home / "config",
+        f'[main]\nagent = "codex"\n[agents]\nclaude = "{CLAUDE_BIN}"\n',
+    )
+    code, data = rota("dispatch", TASK)
+    assert code == 0, data
+    assert data["state"] == "reserved"
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_lane_b_works_with_a_codex_main(rota: Call, env: Env) -> None:
+    commit_tests(prepare(rota, env))
+    write(env.rota_home / "config", '[main]\nagent = "codex"\n')
+    code, data = rota("dispatch", TASK)
+    assert code == 0, data
+    assert data["state"] == "reserved"
+
+
+@pytest.mark.usefixtures("target")
+def test_main_agent_invalid_is_its_own_error(rota: Call, env: Env) -> None:
+    commit_tests(prepare(rota, env))
+    write(env.rota_home / "config", '[main]\nagent = "gpt"\n')
+    assert_error(rota("dispatch", TASK, unchecked=True), USAGE, "main_agent_invalid")
+    assert state_of(env) is TaskState.PREPARED
+
+
+@pytest.mark.usefixtures("target")
+def test_other_config_errors_stay_refused(rota: Call, env: Env) -> None:
+    commit_tests(prepare(rota, env))
+    write(env.rota_home / "config", '[main]\nagent = "codex"\nx = 1\n')
+    assert_error(rota("dispatch", TASK, unchecked=True), USAGE, "refused")

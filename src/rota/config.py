@@ -24,6 +24,10 @@ class ConfigError(Exception):
     """A configuration file or value is invalid."""
 
 
+class MainAgentInvalidError(ConfigError):
+    """[main] agent is not "claude" or "codex"."""
+
+
 class TargetNameError(ConfigError):
     """A target name is invalid or collides with another target."""
 
@@ -125,6 +129,12 @@ class Config:
     selfcheck_min_age_days: int = SELFCHECK_MIN_AGE_DEFAULT_DAYS
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
+    main_agent: str = "claude"
+
+    @property
+    def skip_claude(self) -> bool:
+        """True when the main is Codex and [agents] claude is not set."""
+        raise NotImplementedError
 
 
 def _absolute_path(value: object) -> Path:
