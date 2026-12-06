@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from rota import latest, selfcheck, versions
 from rota.config import Target, target_paths
@@ -202,6 +202,33 @@ def agents_json(agents: Mapping[str, Mapping[str, object]]) -> str:
     return json.dumps(agents, ensure_ascii=False, sort_keys=True)
 
 
+def _read_main_rules(path: Path) -> str:
+    try:
+        if not path.is_file():
+            raise LaunchError("Hub main rules must be a regular file")
+        rules = path.read_text(encoding="utf-8", newline="")
+    except (OSError, UnicodeError) as exc:
+        raise LaunchError("Cannot read hub main rules") from exc
+    if not rules.strip():
+        raise LaunchError("Hub main rules must not be empty")
+    return rules
+
+
+def _launch_env(
+    target: Target, hub: Path, rota_home: Path, default_rota_home: Path
+) -> dict[str, str]:
+    env = {"ROTA_TARGET": target.name, "ROTA_HUB": str(hub)}
+    if rota_home != default_rota_home:
+        env["ROTA_HOME"] = str(rota_home)
+    return env
+
+
+def _launch_warnings(warnings: Sequence[str], dirty: bool) -> tuple[str, ...]:
+    if dirty:
+        return (*warnings, "대상 작업 트리에 미커밋 변경이 있습니다.")
+    return tuple(warnings)
+
+
 def build_plan(
     *,
     target: Target,
@@ -224,22 +251,8 @@ def build_plan(
         raise LaunchError("Target path must be an existing directory")
 
     main = hub / "config" / "main.md"
-    try:
-        if not main.is_file():
-            raise LaunchError("Hub main rules must be a regular file")
-        if not main.read_text(encoding="utf-8").strip():
-            raise LaunchError("Hub main rules must not be empty")
-    except (OSError, UnicodeError) as exc:
-        raise LaunchError("Cannot read hub main rules") from exc
+    _read_main_rules(main)
     agents = load_agents(hub / "config" / "agents")
-
-    env = {"ROTA_TARGET": target.name, "ROTA_HUB": str(hub)}
-    if rota_home != default_rota_home:
-        env["ROTA_HOME"] = str(rota_home)
-
-    warnings = list(selfcheck_warnings)
-    if dirty:
-        warnings.append("대상 작업 트리에 미커밋 변경이 있습니다.")
 
     argv = (
         str(claude),
@@ -258,8 +271,8 @@ def build_plan(
     return LaunchPlan(
         argv=argv,
         cwd=target.path,
-        env=env,
-        warnings=tuple(warnings),
+        env=_launch_env(target, hub, rota_home, default_rota_home),
+        warnings=_launch_warnings(selfcheck_warnings, dirty),
     )
 
 
@@ -285,6 +298,22 @@ def session_settings(hub_settings: str, extra_dir: Path) -> str:
     return json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
 
 
+def _write_private_text(path: Path, content: str) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(content)
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def write_session_settings(hub: Path, root: Path) -> Path:
     """Write the session settings file of a target root and return its path."""
     try:
@@ -293,20 +322,8 @@ def write_session_settings(hub: Path, root: Path) -> Path:
         raise LaunchError("Cannot read hub hook settings") from exc
     content = session_settings(hub_settings, root)
     path = root / SESSION_SETTINGS_NAME
-    temporary: Path | None = None
     try:
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=root, delete=False
-            ) as stream:
-                temporary = Path(stream.name)
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(content)
-            os.replace(temporary, path)
-            temporary = None
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        _write_private_text(path, content)
     except (OSError, UnicodeError) as exc:
         raise LaunchError("Cannot write session settings") from exc
     return path
@@ -383,14 +400,107 @@ def hub_warnings(check: HubCheck, installed: str) -> tuple[str, ...]:
 
 def main_instructions(hub: Path, target: Target) -> str:
     """Return the Codex main developer instructions (technical design 5.6)."""
-    raise NotImplementedError
+    instructions = _read_main_rules(hub / "config" / "main.md")
+    target_rules = target.path / "CLAUDE.md"
+    try:
+        if target_rules.is_file(follow_symlinks=False):
+            instructions += "\n\n" + target_rules.read_text(
+                encoding="utf-8", newline=""
+            )
+    except (OSError, UnicodeError) as exc:
+        raise LaunchError("Cannot read target CLAUDE.md") from exc
+    if len(instructions.encode("utf-8")) > INSTRUCTIONS_MAX_BYTES:
+        raise InstructionsTooLargeError("Codex main instructions exceed 64 KiB")
+    return instructions
+
+
+def _toml_string(value: str) -> str:
+    # TOML basic strings also require DEL to be escaped.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007F")
+
+
+def _check_codex_directory(path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(mode):
+        raise CodexHomeUnsafeError(f"Expected a directory for the Codex main: {path}")
+
+
+def _has_codex_auth_link(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISLNK(mode):
+        raise CodexHomeUnsafeError("Codex main auth.json must be a symbolic link")
+    return True
 
 
 def write_codex_home(
     *, codex_home: Path, user_codex_dir: Path, hub: Path, target: Target, model: str
 ) -> None:
     """Write the dedicated CODEX_HOME of the Codex main (technical design 5.6)."""
-    raise NotImplementedError
+    instructions = main_instructions(hub, target)
+    agents = load_agents(hub / "config" / "agents")
+
+    auth = codex_home / "auth.json"
+    rules_dir = codex_home / "rules"
+    agents_dir = codex_home / "agents"
+    config = [
+        f"model = {_toml_string(model)}\n",
+        f"model_reasoning_effort = {_toml_string(CODEX_EFFORT)}\n",
+        'sandbox_mode = "danger-full-access"\n',
+        'approval_policy = "never"\n',
+        "\n[features]\nplugins = false\n",
+        f'\n[projects.{_toml_string(str(target.path))}]\ntrust_level = "trusted"\n',
+    ]
+    files = {
+        codex_home / f"{CODEX_PROFILE}.config.toml": (
+            f"developer_instructions = {_toml_string(instructions)}\n"
+        ),
+        codex_home / "hooks.json": json.dumps(CODEX_HOOKS, indent=2) + "\n",
+        rules_dir / "default.rules": CODEX_RULES,
+    }
+    for name, agent in agents.items():
+        path = agents_dir / f"{name}.toml"
+        description = _toml_string(cast(str, agent["description"]))
+        prompt = _toml_string(cast(str, agent["prompt"]))
+        config.extend(
+            (
+                f"\n[agents.{_toml_string(name)}]\n",
+                f"description = {description}\n",
+                f"config_file = {_toml_string(str(path))}\n",
+            )
+        )
+        files[path] = f'sandbox_mode = "read-only"\ndeveloper_instructions = {prompt}\n'
+
+    try:
+        _check_codex_directory(codex_home)
+        has_auth = _has_codex_auth_link(auth)
+        _check_codex_directory(rules_dir)
+        _check_codex_directory(agents_dir)
+
+        codex_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        codex_home.chmod(0o700, follow_symlinks=False)
+        if not has_auth:
+            try:
+                auth.symlink_to((user_codex_dir / "auth.json").absolute())
+            except FileExistsError:
+                _has_codex_auth_link(auth)
+        for directory in (rules_dir, agents_dir):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            directory.chmod(0o700, follow_symlinks=False)
+
+        for path, content in files.items():
+            _write_private_text(path, content)
+        for path in agents_dir.glob("*.toml"):
+            if path not in files and not path.is_dir(follow_symlinks=False):
+                path.unlink(missing_ok=True)
+        _write_private_text(codex_home / "config.toml", "".join(config))
+    except (OSError, UnicodeError) as exc:
+        raise LaunchError("Cannot write Codex main home") from exc
 
 
 def build_codex_plan(
@@ -406,4 +516,28 @@ def build_codex_plan(
     prompt: str | None = None,
 ) -> LaunchPlan:
     """Return the launch plan of the Codex main (technical design 5.6)."""
-    raise NotImplementedError
+    if prompt == "":
+        raise LaunchError("Session prompt must not be empty")
+    if not codex.is_absolute():
+        raise LaunchError("Codex path must be absolute")
+    if not target.path.is_dir():
+        raise LaunchError("Target path must be an existing directory")
+
+    argv = (
+        str(codex),
+        "-C",
+        str(target.path),
+        "--profile",
+        CODEX_PROFILE,
+        "--dangerously-bypass-hook-trust",
+    )
+    if prompt is not None:
+        argv += (prompt,)
+    env = _launch_env(target, hub, rota_home, default_rota_home)
+    env["CODEX_HOME"] = str(codex_home)
+    return LaunchPlan(
+        argv=argv,
+        cwd=target.path,
+        env=env,
+        warnings=_launch_warnings(selfcheck_warnings, dirty),
+    )
