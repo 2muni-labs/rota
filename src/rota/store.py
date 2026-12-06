@@ -838,3 +838,43 @@ def record_main_event(
             (actor, note, at, kind, session_id, target),
         )
         return cursor.lastrowid
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Notice:
+    """One row of the notices table (technical design 5.6)."""
+
+    id: int
+    target: str
+    text: str
+    bg_id: int | None
+    exit_code: int | None
+    out_path: str | None
+    created_at: str
+    delivered_at: str | None
+
+
+def insert_notice(
+    conn: sqlite3.Connection,
+    *,
+    target: str,
+    text: str,
+    created_at: str,
+    bg_id: int | None = None,
+    exit_code: int | None = None,
+    out_path: str | None = None,
+) -> int:
+    """Queue one notice and return its id."""
+    raise NotImplementedError
+
+
+def pending_notices(conn: sqlite3.Connection, *, target: str) -> tuple[Notice, ...]:
+    """Return the target's undelivered notices in id order."""
+    raise NotImplementedError
+
+
+def claim_notices(
+    conn: sqlite3.Connection, *, target: str, at: str
+) -> tuple[Notice, ...]:
+    """Mark the target's undelivered notices delivered and return them once."""
+    raise NotImplementedError

@@ -466,6 +466,13 @@ def handle_wait_end(
     return ""
 
 
+def handle_codex_stop(
+    stdin_text: str, environ: Mapping[str, str], *, now: datetime | None = None
+) -> str:
+    """Codex Stop: end the wait, deliver queued notices or start an idle wait."""
+    raise NotImplementedError
+
+
 def run_hook(name: str, *, agent: str | None = None) -> int:
     """Run one hook in its own output format (technical design 5.3)."""
     failure_output = {
