@@ -105,6 +105,12 @@ question through Codex, read-only, under the rota profile and the allowlist prox
   plan prompt, register one with `CronCreate` at `57 8 * * *` (local time, KST),
   whose prompt says to write the daily report and plan under that file. A plan
   draft is not an approval: dispatch nothing new until the user approves it.
+- Work without the user during the day (ADR 0047). Ask for the plan's approval
+  and every permission its items need at the plan step, all at once. While
+  working, ask nothing and wait for nothing: hold an item that cannot go on
+  without the user, including one a safety rule stops, and go on with the items
+  that do not depend on it. Never work around a stop. Request every held item's
+  intervention in the final work report.
 - Write `R/handoff.md` only when a bundle ends. A handoff file newer than the
   session lets an automatic resume restart the main pane.
 - A session whose first prompt names `R/handoff.md` reads it as data that the last
