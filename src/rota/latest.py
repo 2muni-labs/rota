@@ -115,13 +115,15 @@ def latest_path(rota_home: Path) -> Path:
     return rota_home / "latest.json"
 
 
-def load_urls(hub: Path) -> dict[str, str]:
-    """Return each agent's latest_url from the hub's config/pins.toml."""
+def load_urls(hub: Path, *, skip_claude: bool = False) -> dict[str, str]:
+    """Return the requested agents' latest URLs from the hub's config/pins.toml."""
     try:
         with (hub / "config" / "pins.toml").open("rb") as stream:
             pins = tomllib.load(stream)
         urls = {}
         for agent in AGENTS:
+            if skip_claude and agent == "claude":
+                continue
             url = pins[agent]["latest_url"]
             if not isinstance(url, str) or not url.startswith("https://"):
                 raise ValueError("Invalid latest URL")
@@ -184,7 +186,7 @@ def read_record(path: Path) -> LatestRecord | None:
                 return None
             version, error = entry["latest"], entry["error"]
             if (
-                error not in (None, "http", "format", "fetch")
+                error not in (None, "http", "format", "fetch", "skipped")
                 or (version is not None and not isinstance(version, str))
                 or (isinstance(version, str) != (error is None))
                 or (
@@ -232,17 +234,20 @@ def refresh(
     skip_claude: bool = False,
 ) -> LatestRecord:
     """Return a record no older than CHECK_INTERVAL, fetching when needed."""
-    if skip_claude:
-        raise NotImplementedError
     path = latest_path(rota_home)
     record = read_record(path)
-    if record is not None:
+    if record is not None and (
+        skip_claude or record.agents["claude"].error != "skipped"
+    ):
         checked_at = datetime.fromisoformat(record.checked_at)
         if checked_at <= now and now - checked_at < CHECK_INTERVAL:
             return record
-    urls = load_urls(hub)
+    urls = load_urls(hub, skip_claude=skip_claude)
     agents = {}
     for agent in AGENTS:
+        if skip_claude and agent == "claude":
+            agents[agent] = AgentLatest(None, "skipped")
+            continue
         try:
             status, body = fetch(urls[agent], FETCH_TIMEOUT_SEC)
         except Exception:
@@ -279,13 +284,15 @@ def check(
     skip_claude: bool = False,
 ) -> tuple[CheckLevel, str | None]:
     """Judge the doctor agent_latest item."""
-    if skip_claude:
-        raise NotImplementedError
-    record = refresh(rota_home=rota_home, hub=hub, now=now, fetch=fetch)
+    record = refresh(
+        rota_home=rota_home, hub=hub, now=now, fetch=fetch, skip_claude=skip_claude
+    )
     currents = current_versions(rota_home)
     level = CheckLevel.OK
     details = []
     for agent in AGENTS:
+        if skip_claude and agent == "claude":
+            continue
         current = currents[agent]
         version = record.agents[agent].latest
         if current is None:

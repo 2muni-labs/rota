@@ -1058,6 +1058,7 @@ def _execute(
                 codex_path=settings.codex_path,
                 tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
                 rota_version=importlib.metadata.version("rota"),
+                skip_claude=settings.skip_claude,
             )
         except config.MainAgentInvalidError:
             raise
@@ -1558,7 +1559,8 @@ def _command(
     if command == "selfcheck":
         assert hub is not None
         now = datetime.now(UTC)
-        if args.apply is not None or args.rollback is not None:
+        switch_requested = args.apply is not None or args.rollback is not None
+        if switch_requested:
             if args.apply == "codex":
                 switch = selfcheck_codex.apply_codex(
                     hub=hub, rota_home=rota_home, home=home, now=now
@@ -1567,6 +1569,12 @@ def _command(
                 switch = selfcheck_codex.rollback_codex(
                     rota_home=rota_home, home=home, now=now
                 )
+            elif settings.skip_claude:
+                return 64, {
+                    "ok": False,
+                    "error": "not_configured",
+                    "message": "Claude 경로가 설정되지 않았습니다.",
+                }
             elif args.apply is not None:
                 switch = selfcheck.apply_claude(
                     hub=hub, rota_home=rota_home, home=home, now=now
@@ -1603,19 +1611,33 @@ def _command(
             output: dict[str, object] = {"ok": True, "switch": switch.to_json()}
             code = 0
         else:
-            report = selfcheck.run_claude(
-                hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
-            )
+            claude_failed = False
+            if settings.skip_claude:
+                claude_report: dict[str, object] = {
+                    "status": "skipped",
+                    "reason": "not_configured",
+                    "current": None,
+                    "latest": None,
+                    "candidate": None,
+                    "checks": [],
+                    "warnings": [],
+                }
+            else:
+                report = selfcheck.run_claude(
+                    hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
+                )
+                claude_report = report.to_json()
+                claude_failed = report.status == "error"
             codex_report = selfcheck_codex.run_codex(
                 hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
             )
             output = {
                 "ok": True,
-                "claude": report.to_json(),
+                "claude": claude_report,
                 "codex": codex_report.to_json(),
             }
             code = 0
-            if report.status == "error" or codex_report.status == "error":
+            if claude_failed or codex_report.status == "error":
                 output.update(
                     ok=False,
                     error="selfcheck_error",
@@ -1630,6 +1652,11 @@ def _command(
             now=now,
             secrets=secrets,
         )
+        if settings.skip_claude and not switch_requested:
+            currents = {
+                "claude": selfcheck.CurrentCheck("skipped", "not_configured", None),
+                **currents,
+            }
         output.update(
             current={agent: current.to_json() for agent, current in currents.items()},
             paused=[pause.reason for pause in store.list_pauses(conn)],
