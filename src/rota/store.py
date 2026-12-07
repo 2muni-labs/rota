@@ -992,3 +992,10 @@ def release_notices(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) ->
             ((notice_id, at) for notice_id in ids),
         )
         return cursor.rowcount
+
+
+def insert_daily_notice(
+    conn: sqlite3.Connection, *, target: str, text: str, created_at: str
+) -> int | None:
+    """Insert a daily notice unless the target already has one with this text."""
+    raise NotImplementedError

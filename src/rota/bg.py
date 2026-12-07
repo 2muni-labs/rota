@@ -7,7 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final
 
@@ -202,6 +202,26 @@ def deliver_idle(
             return ids
     finally:
         os.close(lock)
+
+
+KST: Final = timezone(timedelta(hours=9))
+
+
+def kst_date(now: datetime) -> str:
+    """Return the Korean calendar date of now."""
+    raise NotImplementedError
+
+
+def daily_notice_text(date: str) -> str:
+    """Return the daily report request notice of a date."""
+    raise NotImplementedError
+
+
+def queue_daily(
+    rota_home: Path, *, targets: Sequence[str], main_agent: str, now: datetime
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Queue the daily report request once per target for a Codex main."""
+    raise NotImplementedError
 
 
 def worker_main(argv: Sequence[str]) -> int:

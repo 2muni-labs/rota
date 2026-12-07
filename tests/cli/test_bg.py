@@ -642,3 +642,120 @@ def test_a_failing_delivery_keeps_the_exit_code(
     )
     assert code == 5
     assert len(pending(tmp_path)) == 1
+
+
+# Daily report request (m-daily-launchd)
+
+
+@pytest.mark.parametrize(
+    ("now", "date"),
+    [
+        (datetime(2026, 12, 6, 23, 57, tzinfo=UTC), "2026-12-07"),
+        (datetime(2026, 12, 7, 14, 59, 59, tzinfo=UTC), "2026-12-07"),
+        (datetime(2026, 12, 7, 15, 0, tzinfo=UTC), "2026-12-08"),
+        (datetime(2026, 12, 31, 15, 0, tzinfo=UTC), "2027-01-01"),
+    ],
+)
+def test_kst_date_is_the_korean_calendar_day(now: datetime, date: str) -> None:
+    assert bg.kst_date(now) == date
+
+
+def test_the_daily_notice_text_matches_the_design() -> None:
+    assert bg.daily_notice_text("2026-12-08") == (
+        "[rota-notice] daily 2026-12-08: "
+        "docs/daily/plan-report.md대로 일일 보고와 계획 초안을 쓰세요"
+    )
+
+
+DAILY_NOW = datetime(2026, 12, 7, 23, 57, tzinfo=UTC)
+
+
+@pytest.fixture
+def delivered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+
+    def fake(target: str, *, rota_home: Path) -> tuple[int, ...]:
+        calls.append(target)
+        return ()
+
+    monkeypatch.setattr(bg, "deliver_idle", fake)
+    return calls
+
+
+def daily_rows(rota_home: Path) -> list[tuple[str, str]]:
+    with db(rota_home) as conn:
+        return conn.execute(
+            "SELECT target, text FROM notices ORDER BY target, id"
+        ).fetchall()
+
+
+def test_queue_daily_writes_one_notice_per_target(
+    tmp_path: Path, delivered: list[str]
+) -> None:
+    result = bg.queue_daily(
+        tmp_path, targets=["zeta", "alpha"], main_agent="codex", now=DAILY_NOW
+    )
+    assert result == (("alpha", "zeta"), ())
+    text = bg.daily_notice_text("2026-12-08")
+    assert daily_rows(tmp_path) == [("alpha", text), ("zeta", text)]
+    assert delivered == ["alpha", "zeta"]
+
+
+def test_queue_daily_twice_on_the_same_day_writes_nothing_new(
+    tmp_path: Path, delivered: list[str]
+) -> None:
+    bg.queue_daily(tmp_path, targets=["alpha"], main_agent="codex", now=DAILY_NOW)
+    with db(tmp_path) as conn:
+        store.claim_notices(conn, target="alpha", at=DAILY_NOW.isoformat())
+    later = DAILY_NOW.replace(hour=23, minute=59)
+    result = bg.queue_daily(
+        tmp_path, targets=["alpha", "beta"], main_agent="codex", now=later
+    )
+    assert result == (("beta",), ("alpha",))
+    assert len(daily_rows(tmp_path)) == 2
+    assert delivered == ["alpha", "beta"]
+
+
+def test_queue_daily_writes_again_on_the_next_day(
+    tmp_path: Path, delivered: list[str]
+) -> None:
+    bg.queue_daily(tmp_path, targets=["alpha"], main_agent="codex", now=DAILY_NOW)
+    bg.queue_daily(
+        tmp_path,
+        targets=["alpha"],
+        main_agent="codex",
+        now=DAILY_NOW.replace(day=8),
+    )
+    assert [text for _, text in daily_rows(tmp_path)] == [
+        bg.daily_notice_text("2026-12-08"),
+        bg.daily_notice_text("2026-12-09"),
+    ]
+
+
+def test_queue_daily_for_a_claude_main_writes_nothing(
+    tmp_path: Path, delivered: list[str]
+) -> None:
+    result = bg.queue_daily(
+        tmp_path, targets=["alpha"], main_agent="claude", now=DAILY_NOW
+    )
+    assert result == ((), ())
+    assert delivered == []
+    assert not config.state_db_path(tmp_path).exists() or daily_rows(tmp_path) == []
+
+
+def test_a_failing_delivery_does_not_stop_queue_daily(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def broken(target: str, *, rota_home: Path) -> tuple[int, ...]:
+        calls.append(target)
+        raise RuntimeError("tmux gone")
+
+    monkeypatch.setattr(bg, "deliver_idle", broken)
+    result = bg.queue_daily(
+        tmp_path, targets=["alpha", "beta"], main_agent="codex", now=DAILY_NOW
+    )
+    assert result == (("alpha", "beta"), ())
+    assert calls == ["alpha", "beta"]
+    assert len(daily_rows(tmp_path)) == 2
