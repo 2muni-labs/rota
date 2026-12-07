@@ -92,7 +92,7 @@ def agent_report(
     agent: str,
     *,
     installed: str | None,
-    baseline: str,
+    baseline: str | None,
     blocking: Sequence[str],
     warn: Sequence[str],
     state: Mapping[str, object] | None,
@@ -171,13 +171,12 @@ def build_report(
     tmux_path: Path | None,
     rota_version: str,
     run: Run = selfcheck.run_command,
+    skip_claude: bool = False,
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
     try:
-        pins = {
-            "claude": selfcheck.load_pins(hub).claude,
-            "codex": selfcheck_codex.load_codex_pins(hub),
-        }
+        claude_pins = None if skip_claude else selfcheck.load_pins(hub).claude
+        codex_pins = selfcheck_codex.load_codex_pins(hub)
         baselines = load_tool_baselines(hub)
     except selfcheck.SelfcheckError as exc:
         raise VersionsError(str(exc)) from exc
@@ -194,19 +193,35 @@ def build_report(
         "tmux": tmux_path,
         "macos": None,
     }
-    agents = {
-        agent: agent_report(
+    pins = {"claude": claude_pins, "codex": codex_pins}
+    agents: dict[str, dict[str, object]] = {}
+    for agent in AGENTS:
+        agent_pins = pins[agent]
+        if agent_pins is None:
+            agents[agent] = {
+                "status": "skipped",
+                "reason": "not_configured",
+                **agent_report(
+                    agent,
+                    installed=None,
+                    baseline=None,
+                    blocking=(),
+                    warn=(),
+                    state=None,
+                    record=None,
+                ),
+            }
+            continue
+        agents[agent] = agent_report(
             agent,
             installed=installed_version(agent, paths[agent], run=run),
-            baseline=pins[agent].version,
-            blocking=pins[agent].blocking,
-            warn=pins[agent].warn,
+            baseline=agent_pins.version,
+            blocking=agent_pins.blocking,
+            warn=agent_pins.warn,
             state=states.get(agent),
             record=record,
-            default_model=pins["codex"].default_model if agent == "codex" else None,
+            default_model=codex_pins.default_model if agent == "codex" else None,
         )
-        for agent in AGENTS
-    }
     tools = {}
     for name in TOOLS:
         installed = installed_version(name, paths[name], run=run)
