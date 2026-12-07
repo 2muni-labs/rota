@@ -200,7 +200,8 @@ applies; where a rule names a Claude Code feature, do what this section says ins
 
 **Merge.** Until the cutover (M26) `[merge] mode` stays `"cloud"` and the merge
 policy below applies unchanged. With `"user"`, `rota wait --merged` adds no review
-label and notifies `user_merge`; every pull request's `Merge by` is then `user`.
+label and records `user_merge` in `notified`; every pull request's `Merge by` is then
+`user`.
 
 ## Merge policy
 
@@ -294,8 +295,8 @@ merge and leaves the labels as they are.
 **What you do**
 
 - `rota pr` puts the review packet at the top of the body and adds no review label.
-  It still reports `user_check` and sends the `needs_review` notification for a
-  `review-overridden` label or a changed safety path.
+  It still reports `user_check` for a `review-overridden` label or a changed safety
+  path; carry it into the final work report.
 - `rota wait <id> --merged` adds the review label when the required checks pass and
   reports in `outcome` what you must do (step 8b). With an installed `rota` older
   than v0.15.0, confirm that the required checks passed and add the label yourself
@@ -303,27 +304,29 @@ merge and leaves the labels as they are.
 - For a pull request without a task, run `rota wait --pr <number> --merged` in a
   background shell (`rota` v0.18.0 and later, ADR 0026). It adds `verify-deep`,
   except on a pull request the user's account opened (author type `User`): from
-  `rota` v0.30.0 on it adds no label, notifies `user_merge` once and keeps waiting
-  for the user's merge. With an older `rota`, confirm that the required checks
+  `rota` v0.30.0 on it adds no label, records `user_merge` once in `notified` and
+  keeps waiting for the user's merge. With an older `rota`, confirm that the required checks
   passed and add `verify-deep` yourself, except on a pull request the user opened;
   report that one as waiting for the user's merge.
 - Required check failed (`checks_failed`): read the failed check's log, fix it in
   the worktree, commit, run `rota pr <id> --resolution "<English description>"`, and
   wait again.
 - Required check cancelled because GitHub never assigned a runner (`rota` v0.29.0 and
-  later, ADR 0036): `rota wait` notifies `ci_no_runner` once, adds no label and keeps
-  waiting. Do not change code, push or rerun the check: the bot has no
+  later, ADR 0036): `rota wait` records `ci_no_runner` once in `notified`, adds no
+  label and keeps waiting. Do not change code, push or rerun the check: the bot has no
   `actions: write`. When `notified` in the output names `ci_no_runner`, or the user
-  asks, report that the user must rerun the failed job. With an older `rota` it ends
+  asks, report in the final work report that the user must rerun the failed job. With an older `rota` it ends
   as `checks_failed`: report the same and wait again after the rerun.
 - First `changes-requested` on a pull request (`changes_requested`): read the review
   comments, fix once in the worktree, commit, run
   `rota pr <id> --resolution "<English description>"`, and wait again. It removes
   `changes-requested` and the review labels before it pushes.
 - Second `changes-requested` on the same pull request: do not fix. `rota wait`
-  notifies the user and keeps waiting; report and wait for the user.
+  records it in `notified` and keeps waiting; hold it and report it in the final
+  work report.
 - Head behind the default branch (`behind`): run `rota update <id>`, then wait again.
-- `needs-user`: `rota wait` notifies the user once and keeps waiting.
+- `needs-user`: `rota wait` records it once in `notified` and keeps waiting; report
+  it in the final work report.
 - After opening pull requests, report every pull request waiting for merge in this
   table:
 

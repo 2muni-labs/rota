@@ -24,6 +24,7 @@
 - 클라우드 예약 작업(리뷰, 머지, 접수 검토, 복구 순회)의 실행 기록과 실패.
 - `2muni-labs/rota-inbox`의 접수와 판정. `수용` 판정은 이슈와 판정이 인용한 줄을 직접 읽은 뒤에만 후보로 올립니다(`CLAUDE.md`의 Dots intake).
 - 사용자를 기다리는 것: 인수 요청, `needs-user` PR, 사용자 결정, 사용자만 할 수 있는 일.
+- 휴대폰 알림을 대신하는 기록(ADR 0051): `rota doctor` 결과, `rota wait` 출력의 `notified` 사건(`user_merge`, `needs-user`, 두 번째 `changes-requested`, `ci_no_runner`), `blocked` 작업과 사용량 한도, `~/.rota/upgrade.json`의 자동 업그레이드 결과, `rota versions`의 후보, 전체 테스트(`rota.fulltest`) 실패.
 - 사용량: Codex의 주간·5시간 사용량, 세션의 남은 한도처럼 계획에 영향을 주는 값.
 
 ## 보고서
