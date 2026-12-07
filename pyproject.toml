@@ -1,6 +1,6 @@
 [project]
 name = "rota"
-version = "0.32.0"
+version = "0.33.0"
 description = "Global rota CLI for Claude Code and Codex sub-agents"
 requires-python = ">=3.14"
 dependencies = []
