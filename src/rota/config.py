@@ -8,6 +8,7 @@ import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
 from rota.redact import RedactionError, redact
 
@@ -18,6 +19,7 @@ GATE_TIMEOUT_DEFAULT_MIN = 30
 GATE_TIMEOUT_MAX_MIN = 120
 SELFCHECK_MIN_AGE_DEFAULT_DAYS = 3
 SELFCHECK_MIN_AGE_MAX_DAYS = 90
+MERGE_MODES: Final = ("cloud", "user")
 
 
 class ConfigError(Exception):
@@ -130,6 +132,7 @@ class Config:
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
     main_agent: str = "claude"
+    merge_mode: str = "cloud"
 
     @property
     def skip_claude(self) -> bool:
@@ -554,12 +557,17 @@ def load_config(home: Path) -> Config:
             "selfcheck",
             "upgrade",
             "main",
+            "merge",
         },
     )
     main = _table(data.get("main", {}), {"agent"})
     main_agent = main.get("agent", "claude")
     if not isinstance(main_agent, str) or main_agent not in ("claude", "codex"):
         raise MainAgentInvalidError('[main] agent는 "claude" 또는 "codex"여야 합니다.')
+    merge = _table(data.get("merge", {}), {"mode"})
+    merge_mode = merge.get("mode", "cloud")
+    if not isinstance(merge_mode, str) or merge_mode not in MERGE_MODES:
+        raise ConfigError('[merge] mode는 "cloud" 또는 "user"여야 합니다.')
     backend = data.get("terminal_backend", "tmux")
     if backend != "tmux":
         raise ConfigError("Unsupported terminal backend")
@@ -659,4 +667,5 @@ def load_config(home: Path) -> Config:
         selfcheck_hold=tuple(selfcheck_hold),
         upgrade_auto=upgrade_auto,
         main_agent=main_agent,
+        merge_mode=merge_mode,
     )

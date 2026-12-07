@@ -103,6 +103,7 @@ def _check_review(
     token: str,
     notify: Callable[[str], None],
     now: Callable[[], datetime],
+    merge_mode: str,
 ) -> tuple[Outcome | None, tuple[str, ...]]:
     """Apply the ordered merge-policy decisions for one successful PR query."""
     if review.state == "MERGED":
@@ -154,7 +155,7 @@ def _check_review(
         review.checks.get(name) != github.CheckResult.PASSED for name in rules.names
     ):
         return None, ()
-    if task is None and review.author_type == "User":
+    if merge_mode == "user" or (task is None and review.author_type == "User"):
         notify("user_merge")
         return None, ()
     if label is None:
@@ -198,6 +199,7 @@ def wait_for_merge(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _now,
+    merge_mode: str = "cloud",
 ) -> MergeWaitReport:
     """Check a pull request until it is merged, closed, needs the main, or times out."""
     return _wait(
@@ -212,6 +214,7 @@ def wait_for_merge(
         sleep=sleep,
         clock=clock,
         now=now,
+        merge_mode=merge_mode,
     )
 
 
@@ -228,6 +231,7 @@ def _wait(
     sleep: Callable[[float], None],
     clock: Callable[[], float],
     now: Callable[[], datetime],
+    merge_mode: str,
 ) -> MergeWaitReport:
     """Run the common checks, refreshing task state only for a task wait."""
     deadline = clock() + max_wait_min * 60
@@ -284,6 +288,7 @@ def _wait(
                 token=check_token,
                 notify=notify_once,
                 now=now,
+                merge_mode=merge_mode,
             )
         except github.GitHubError:
             check_token = None
@@ -349,6 +354,7 @@ def wait_for_pull_request(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _now,
+    merge_mode: str = "cloud",
 ) -> MergeWaitReport:
     """Wait for a pull request without a task, as wait_for_merge does."""
     pr_url = pull_request_url(pr, github=target.github)
@@ -369,4 +375,5 @@ def wait_for_pull_request(
         sleep=sleep,
         clock=clock,
         now=now,
+        merge_mode=merge_mode,
     )
