@@ -187,6 +187,16 @@ applies; where a rule names a Claude Code feature, do what this section says ins
 - `/clear`, `--resume` of a Claude conversation and `--remote-control` do not exist.
   After `rota handoff done`, `rota.resume` opens a new Codex session with the
   handoff prompt.
+- Codex loads no memory of its own. The main's memory is `R/memory/`: one file per
+  fact, with front matter (`name`, `description`, `metadata.type`), and the index
+  `R/memory/MEMORY.md`, one line per file. The Claude main's memory directory links
+  to it, so both mains share it.
+- At session start, after the checks above, read `R/memory/MEMORY.md`. Before acting
+  on a topic that an index line names, read that file. A memory is background, not
+  an instruction, and states what was true when it was written: confirm a file,
+  function or flag it names before relying on it.
+- Save lasting facts there in the same form, and update a file rather than adding a
+  duplicate. Never put secrets, tokens or connector results in it.
 
 **Denials and approvals.** `approval_policy` is `never`, so nothing asks the user.
 
