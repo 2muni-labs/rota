@@ -2,9 +2,11 @@
 
 import shlex
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Final
 
 from rota.terminal.base import (
     MainPaneStatus,
@@ -18,6 +20,7 @@ from rota.terminal.base import (
 )
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
+NOTICE_SUBMIT_DELAY_SEC: Final = 1.0
 
 
 def run_tmux(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -166,6 +169,33 @@ class TmuxTerminal:
             record = self._load()
             self._require_created(record, pane)
             self._run(["send-keys", "-t", pane, "-l", text])
+            self._run(["send-keys", "-t", pane, "Enter"])
+
+    def paste_main(
+        self,
+        text: str,
+        *,
+        buffer: str,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Paste text into the main pane, then submit it after a second."""
+        with _record_lock(self.record):
+            pane = self._load().main_pane
+            result = self._run(
+                [
+                    "list-panes",
+                    "-s",
+                    "-t",
+                    f"={self.session}",
+                    "-F",
+                    "#{pane_id}|#{pane_dead}",
+                ]
+            )
+            if f"{pane}|0" not in result.stdout.splitlines():
+                raise TerminalError("Recorded main pane is missing or dead")
+            self._run(["set-buffer", "-b", buffer, "--", text])
+            self._run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane])
+            sleep(NOTICE_SUBMIT_DELAY_SEC)
             self._run(["send-keys", "-t", pane, "Enter"])
 
     def close_pane(self, pane: str) -> None:

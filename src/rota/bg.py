@@ -1,21 +1,27 @@
-"""Run rota commands in the background and queue a notice when they end (5.6)."""
+"""Run rota commands in the background and deliver completion notices (5.6)."""
 
+import fcntl
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
 from rota import config, store
+from rota.terminal import TerminalError, record_path
+from rota.terminal.tmux import TmuxTerminal
 
 ALLOWED: Final = ("run", "wait", "review", "explore")
 WORKER_CODE: Final = (
     "import sys; from rota import bg; sys.exit(bg.worker_main(sys.argv[1:]))"
 )
 CHILD_CODE: Final = "import sys; from rota import cli; sys.exit(cli.main(sys.argv[1:]))"
+SETTLE_TIMEOUT_SEC: Final = 10.0
+SETTLE_INTERVAL_SEC: Final = 0.2
 
 
 class BgNotAllowedError(ValueError):
@@ -137,7 +143,65 @@ def run_worker(
             out_path=str(out_path),
             created_at=now().isoformat(),
         )
+    with suppress(Exception):
+        deliver_idle(target, rota_home=rota_home)
     return exit_code
+
+
+def notice_buffer(target: str) -> str:
+    """Return the tmux buffer name used to paste a target's notices."""
+    return f"rota-notice-{target}"
+
+
+def deliver_idle(
+    target: str,
+    *,
+    rota_home: Path,
+    terminal: TmuxTerminal | None = None,
+    now: Callable[[], datetime] = _now,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> tuple[int, ...]:
+    """Paste the queued notices into an idle Codex main pane."""
+    directory = bg_dir(rota_home, target)
+    _mkdir_private(directory)
+    lock = os.open(directory / "inject.lock", os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with closing(store.connect(config.state_db_path(rota_home))) as conn:
+            idle = store.idle_stop_wait(conn, target=target)
+            if idle is None:
+                return ()
+            session_id, wait_id = idle
+            at = now().isoformat()
+            notices = store.claim_notices(conn, target=target, at=at)
+            if not notices:
+                return ()
+            ids = tuple(notice.id for notice in notices)
+            if terminal is None:
+                root = config.target_paths(rota_home, target).root
+                terminal = TmuxTerminal(f"rota-{target}", record_path(root))
+            try:
+                terminal.paste_main(
+                    "\n".join(notice.text for notice in notices),
+                    buffer=notice_buffer(target),
+                    sleep=sleep,
+                )
+            except TerminalError:
+                store.release_notices(conn, ids=ids, at=at)
+                return ()
+
+            deadline = monotonic() + SETTLE_TIMEOUT_SEC
+            while (
+                not store.wait_ended(
+                    conn, target=target, session_id=session_id, after_id=wait_id
+                )
+                and monotonic() < deadline
+            ):
+                sleep(SETTLE_INTERVAL_SEC)
+            return ids
+    finally:
+        os.close(lock)
 
 
 def worker_main(argv: Sequence[str]) -> int:

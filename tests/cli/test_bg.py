@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -334,3 +335,310 @@ def test_cli_bg_needs_a_target(
     code, data = run_cli(["bg", "--", "rota", "run", "m-x"], monkeypatch, capsys)
     assert code == 64
     assert data["error"] == "no_target"
+
+
+# deliver_idle (m-notice-idle)
+
+
+class FakePane:
+    """Stands in for TmuxTerminal.paste_main; can play the UserPromptSubmit hook."""
+
+    def __init__(self, rota_home: Path, *, end_wait: bool = True) -> None:
+        self.rota_home = rota_home
+        self.end_wait = end_wait
+        self.pastes: list[tuple[str, str]] = []
+        self.error: Exception | None = None
+        self.lock = threading.Lock()
+
+    def paste_main(self, text: str, *, buffer: str, sleep: object) -> None:
+        with self.lock:
+            self.pastes.append((text, buffer))
+        if self.error is not None:
+            raise self.error
+        if self.end_wait:
+            with db(self.rota_home) as conn:
+                store.record_wait(
+                    conn,
+                    kind="wait_end",
+                    target=TARGET,
+                    session_id="s-1",
+                    note="user_prompt_submit",
+                    at=NOW.isoformat(),
+                )
+
+
+class db:
+    def __init__(self, rota_home: Path) -> None:
+        self.conn = store.connect(config.state_db_path(rota_home))
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self.conn
+
+    def __exit__(self, *exc: object) -> None:
+        self.conn.close()
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.at = 100.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.at
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.at += seconds
+
+
+def idle_session(rota_home: Path) -> None:
+    with db(rota_home) as conn:
+        store.record_main_event(
+            conn,
+            kind="session_start",
+            target=TARGET,
+            actor="hook",
+            at=NOW.isoformat(),
+            session_id="s-1",
+        )
+        store.record_wait(
+            conn,
+            kind="wait_start",
+            target=TARGET,
+            session_id="s-1",
+            note="idle_stop",
+            at=NOW.isoformat(),
+        )
+
+
+def queue(rota_home: Path, *texts: str) -> list[int]:
+    with db(rota_home) as conn:
+        return [
+            store.insert_notice(
+                conn, target=TARGET, text=text, created_at=NOW.isoformat()
+            )
+            for text in texts
+        ]
+
+
+def pending(rota_home: Path) -> list[int]:
+    with db(rota_home) as conn:
+        return [n.id for n in store.pending_notices(conn, target=TARGET)]
+
+
+def deliver(rota_home: Path, pane: FakePane, clock: Clock) -> tuple[int, ...]:
+    return bg.deliver_idle(
+        TARGET,
+        rota_home=rota_home,
+        terminal=pane,  # type: ignore[arg-type]
+        now=lambda: NOW,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+
+
+def test_the_settle_constants_and_buffer_name() -> None:
+    assert bg.SETTLE_TIMEOUT_SEC == 10.0
+    assert bg.SETTLE_INTERVAL_SEC == 0.2
+    assert bg.notice_buffer("rota") == "rota-notice-rota"
+
+
+def test_deliver_idle_pastes_every_queued_notice_once(tmp_path: Path) -> None:
+    idle_session(tmp_path)
+    ids = queue(tmp_path, "[rota-notice] one", "[rota-notice] two")
+    pane = FakePane(tmp_path)
+    clock = Clock()
+    assert deliver(tmp_path, pane, clock) == tuple(ids)
+    assert pane.pastes == [("[rota-notice] one\n[rota-notice] two", "rota-notice-rota")]
+    assert pending(tmp_path) == []
+    assert clock.sleeps == []
+    with db(tmp_path) as conn:
+        delivered = conn.execute("SELECT delivered_at FROM notices").fetchall()
+    assert delivered == [(NOW.isoformat(),), (NOW.isoformat(),)]
+
+
+def test_deliver_idle_keeps_the_lock_until_the_wait_ends_or_times_out(
+    tmp_path: Path,
+) -> None:
+    idle_session(tmp_path)
+    ids = queue(tmp_path, "[rota-notice] one")
+    pane = FakePane(tmp_path, end_wait=False)
+    clock = Clock()
+    assert deliver(tmp_path, pane, clock) == tuple(ids)
+    assert set(clock.sleeps) == {0.2}
+    assert 10.0 <= sum(clock.sleeps) < 10.0 + 0.2 + 1e-9
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["no_session", "busy", "other_note"],
+)
+def test_deliver_idle_does_nothing_unless_idle(tmp_path: Path, setup: str) -> None:
+    if setup != "no_session":
+        idle_session(tmp_path)
+    with db(tmp_path) as conn:
+        if setup == "busy":
+            store.record_wait(
+                conn,
+                kind="wait_end",
+                target=TARGET,
+                session_id="s-1",
+                note="user_prompt_submit",
+                at=NOW.isoformat(),
+            )
+        if setup == "other_note":
+            store.record_wait(
+                conn,
+                kind="wait_start",
+                target=TARGET,
+                session_id="s-1",
+                note="idle_prompt",
+                at=NOW.isoformat(),
+            )
+    ids = queue(tmp_path, "[rota-notice] one")
+    pane = FakePane(tmp_path)
+    assert deliver(tmp_path, pane, Clock()) == ()
+    assert pane.pastes == []
+    assert pending(tmp_path) == ids
+
+
+def test_deliver_idle_without_notices_pastes_nothing(tmp_path: Path) -> None:
+    idle_session(tmp_path)
+    pane = FakePane(tmp_path)
+    assert deliver(tmp_path, pane, Clock()) == ()
+    assert pane.pastes == []
+
+
+def test_a_failed_paste_returns_the_notices_to_the_queue(tmp_path: Path) -> None:
+    from rota.terminal import TerminalError
+
+    idle_session(tmp_path)
+    ids = queue(tmp_path, "[rota-notice] one", "[rota-notice] two")
+    pane = FakePane(tmp_path)
+    pane.error = TerminalError("pane dead")
+    clock = Clock()
+    assert deliver(tmp_path, pane, clock) == ()
+    assert len(pane.pastes) == 1
+    assert pending(tmp_path) == ids
+    assert clock.sleeps == []
+
+
+def test_deliver_idle_makes_a_private_lock_file(tmp_path: Path) -> None:
+    idle_session(tmp_path)
+    queue(tmp_path, "[rota-notice] one")
+    deliver(tmp_path, FakePane(tmp_path), Clock())
+    directory = bg.bg_dir(tmp_path, TARGET)
+    lock = directory / "inject.lock"
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+
+
+def test_concurrent_workers_paste_into_an_idle_pane_only_once(
+    tmp_path: Path,
+) -> None:
+    idle_session(tmp_path)
+    queue(tmp_path, "[rota-notice] one", "[rota-notice] two")
+    pane = FakePane(tmp_path)
+    results: list[tuple[int, ...]] = []
+    barrier = threading.Barrier(4)
+
+    def work() -> None:
+        barrier.wait()
+        results.append(deliver(tmp_path, pane, Clock()))
+
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(pane.pastes) == 1
+    assert sorted(results, key=len)[-1] != ()
+    assert sum(1 for result in results if result) == 1
+    assert pending(tmp_path) == []
+
+
+def test_a_second_worker_waits_for_the_first_paste_to_settle(tmp_path: Path) -> None:
+    """While one worker holds the lock, a second one blocks and then sees no idle."""
+    idle_session(tmp_path)
+    queue(tmp_path, "[rota-notice] one")
+    first_pasted = threading.Event()
+    release = threading.Event()
+
+    class SlowPane(FakePane):
+        def paste_main(self, text: str, *, buffer: str, sleep: object) -> None:
+            super().paste_main(text, buffer=buffer, sleep=sleep)
+            first_pasted.set()
+            release.wait(timeout=10)
+
+    pane = SlowPane(tmp_path)
+    first = threading.Thread(target=lambda: deliver(tmp_path, pane, Clock()))
+    first.start()
+    assert first_pasted.wait(timeout=10)
+    queue(tmp_path, "[rota-notice] two")
+    second_result: list[tuple[int, ...]] = []
+    second = threading.Thread(
+        target=lambda: second_result.append(deliver(tmp_path, pane, Clock()))
+    )
+    second.start()
+    time.sleep(0.3)
+    assert second.is_alive()
+    release.set()
+    first.join(timeout=10)
+    second.join(timeout=10)
+    assert second_result == [()]
+    assert len(pane.pastes) == 1
+    assert len(pending(tmp_path)) == 1
+
+
+def test_run_worker_delivers_after_writing_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_path = tmp_path / "rota" / "bg" / "2.out"
+    out_path.parent.mkdir(parents=True)
+    out_path.write_bytes(b"")
+    calls: list[tuple[str, Path, list[int]]] = []
+
+    def fake_deliver(target: str, *, rota_home: Path) -> tuple[int, ...]:
+        calls.append((target, rota_home, pending(rota_home)))
+        return ()
+
+    monkeypatch.setattr(bg, "deliver_idle", fake_deliver)
+    code = bg.run_worker(
+        TARGET,
+        2,
+        out_path,
+        ["run", "m-x"],
+        rota_home=tmp_path,
+        environ={},
+        run=lambda args, **kwargs: subprocess.CompletedProcess(args, 0),
+        now=lambda: NOW,
+    )
+    assert code == 0
+    [(target, home, ids)] = calls
+    assert (target, home) == (TARGET, tmp_path)
+    assert len(ids) == 1
+
+
+def test_a_failing_delivery_keeps_the_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_path = tmp_path / "rota" / "bg" / "3.out"
+    out_path.parent.mkdir(parents=True)
+    out_path.write_bytes(b"")
+
+    def broken(target: str, *, rota_home: Path) -> tuple[int, ...]:
+        raise RuntimeError("tmux gone")
+
+    monkeypatch.setattr(bg, "deliver_idle", broken)
+    code = bg.run_worker(
+        TARGET,
+        3,
+        out_path,
+        ["run", "m-x"],
+        rota_home=tmp_path,
+        environ={},
+        run=lambda args, **kwargs: subprocess.CompletedProcess(args, 5),
+        now=lambda: NOW,
+    )
+    assert code == 5
+    assert len(pending(tmp_path)) == 1
