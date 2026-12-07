@@ -19,6 +19,7 @@ LABELS: Final = (
     "rota.fulltest",
     "rota.upgrade",
     "rota.resume",
+    "rota.daily",
 )
 LAUNCHCTL: Final = "/bin/launchctl"
 PLUTIL: Final = "/usr/bin/plutil"
@@ -92,6 +93,9 @@ def agent_plist(
             arguments = [str(rota), "upgrade", "--resume-only"]
             schedule = {"StartInterval": 60}
             uv = None
+        case "rota.daily":
+            arguments = [str(rota), "daily"]
+            schedule = {"StartCalendarInterval": {"Hour": 8, "Minute": 57}}
         case _:
             raise ValueError(f"Unknown agent label: {label}")
     environment = {

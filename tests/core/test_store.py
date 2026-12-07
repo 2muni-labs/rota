@@ -2179,3 +2179,70 @@ def test_release_notices_leaves_rows_claimed_at_another_time(
     assert store.release_notices(conn, ids=[first, second], at="t2") == 1
     assert [n.id for n in store.pending_notices(conn, target="a")] == [second]
     assert store.release_notices(conn, ids=[], at="t1") == 0
+
+
+# insert_daily_notice (m-daily-launchd)
+
+
+def test_insert_daily_notice_writes_one_row_per_target_and_text(
+    conn: sqlite3.Connection,
+) -> None:
+    first = store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t0")
+    assert isinstance(first, int)
+    assert (
+        store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t1")
+        is None
+    )
+    other = store.insert_daily_notice(conn, target="b", text="daily 1", created_at="t0")
+    later = store.insert_daily_notice(conn, target="a", text="daily 2", created_at="t0")
+    assert isinstance(other, int) and isinstance(later, int)
+    [row] = [n for n in store.pending_notices(conn, target="a") if n.id == first]
+    assert (row.text, row.bg_id, row.exit_code, row.out_path, row.created_at) == (
+        "daily 1",
+        None,
+        None,
+        None,
+        "t0",
+    )
+
+
+def test_a_delivered_daily_notice_still_counts(conn: sqlite3.Connection) -> None:
+    store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t0")
+    store.claim_notices(conn, target="a", at="t1")
+    assert (
+        store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t2")
+        is None
+    )
+    assert store.pending_notices(conn, target="a") == ()
+
+
+def test_concurrent_daily_inserts_write_one_row(db_path: Path) -> None:
+    connect(db_path).close()
+    results: list[int | None] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(6)
+
+    def work() -> None:
+        own = connect(db_path)
+        try:
+            barrier.wait()
+            value = store.insert_daily_notice(
+                own, target="a", text="daily 1", created_at="t0"
+            )
+        finally:
+            own.close()
+        with lock:
+            results.append(value)
+
+    threads = [threading.Thread(target=work) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(results) == 6
+    assert sum(1 for value in results if value is not None) == 1
+    check = connect(db_path)
+    try:
+        assert len(store.pending_notices(check, target="a")) == 1
+    finally:
+        check.close()
