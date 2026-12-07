@@ -6,12 +6,14 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
-from rota import latest, selfcheck, versions
+from rota import latest, selfcheck, store, versions
 from rota.config import Target, target_paths
 
 MAIN_MODEL: Final = "opus"
@@ -32,6 +34,16 @@ CODEX_HOME_NAME: Final = "codex-main"
 CODEX_PROFILE: Final = "main"
 CODEX_EFFORT: Final = "high"
 INSTRUCTIONS_MAX_BYTES: Final = 64 * 1024
+MAIN_HOOKS_PAUSE: Final = "main_hooks_missing"
+MAIN_HOOKS_WARNING: Final = (
+    "Codex 메인의 session_start 훅 기록이 60초 안에 없어 새 배분을 멈췄습니다."
+)
+SESSION_START_TIMEOUT_SEC: Final = 60.0
+
+
+def main_hooks_pause(target: str) -> str:
+    """Return the pause reason of a target whose main hooks did not start."""
+    return f"{MAIN_HOOKS_PAUSE}:{target}"
 
 
 def _codex_hook(command: str, timeout: int = 10) -> dict[str, object]:
@@ -541,3 +553,25 @@ def build_codex_plan(
         env=env,
         warnings=_launch_warnings(selfcheck_warnings, dirty),
     )
+
+
+def wait_for_session_start(
+    db_path: Path,
+    *,
+    target: str,
+    after_id: int,
+    timeout: float = SESSION_START_TIMEOUT_SEC,
+    interval: float = 1.0,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait until the target's new session records session_start (5.6)."""
+    deadline = monotonic() + timeout
+    while True:
+        expired = monotonic() >= deadline
+        with closing(store.connect(db_path)) as conn:
+            if store.session_started(conn, target=target, after_id=after_id):
+                return True
+        if expired:
+            return False
+        sleep(interval)

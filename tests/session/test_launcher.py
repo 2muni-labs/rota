@@ -1432,3 +1432,116 @@ def test_codex_plan_writes_nothing(
     before = set(tmp_path.rglob("*"))
     codex_plan(codex_layout)
     assert set(tmp_path.rglob("*")) == before
+
+
+# wait_for_session_start (m-open-codex)
+
+from rota import store as store_module  # noqa: E402
+
+
+class Clock:
+    def __init__(self, on_sleep: object = None) -> None:
+        self.now = 100.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if callable(self.on_sleep):
+            self.on_sleep(len(self.sleeps))
+
+
+def start_event(
+    db: Path, target_name: str = "rota", kind: str = "session_start"
+) -> int:
+    conn = store_module.connect(db)
+    try:
+        return store_module.record_main_event(
+            conn,
+            kind=kind,
+            target=target_name,
+            actor="hook",
+            at="2026-12-07T00:00:00+00:00",
+        )
+    finally:
+        conn.close()
+
+
+def wait(db: Path, clock: Clock, *, after_id: int, target_name: str = "rota") -> bool:
+    return launcher.wait_for_session_start(
+        db,
+        target=target_name,
+        after_id=after_id,
+        timeout=60.0,
+        interval=1.0,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+
+def test_session_start_constants() -> None:
+    assert launcher.MAIN_HOOKS_PAUSE == "main_hooks_missing"
+    assert launcher.main_hooks_pause("demo") == "main_hooks_missing:demo"
+    assert launcher.SESSION_START_TIMEOUT_SEC == 60.0
+    assert "60초" in launcher.MAIN_HOOKS_WARNING
+
+
+def test_an_existing_new_session_start_returns_at_once(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    start_event(db)
+    clock = Clock()
+    assert wait(db, clock, after_id=0) is True
+    assert clock.sleeps == []
+
+
+def test_a_session_start_that_arrives_later_is_found(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    before = start_event(db)
+
+    def arrive(count: int) -> None:
+        if count == 3:
+            start_event(db)
+
+    clock = Clock(arrive)
+    assert wait(db, clock, after_id=before) is True
+    assert clock.sleeps == [1.0, 1.0, 1.0]
+
+
+def test_old_other_target_or_other_kind_rows_time_out(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    before = start_event(db)
+    start_event(db, target_name="other")
+    start_event(db, kind="resume_spawned")
+    clock = Clock()
+    assert wait(db, clock, after_id=before) is False
+    assert sum(clock.sleeps) >= 60.0
+    assert sum(clock.sleeps) <= 61.0
+    assert all(seconds == 1.0 for seconds in clock.sleeps)
+
+
+def test_the_wait_holds_no_write_lock(tmp_path: Path) -> None:
+    db = tmp_path / "state.db"
+    before = start_event(db)
+
+    def write_while_waiting(count: int) -> None:
+        if count == 2:
+            # A writer with no busy wait must not find the database locked.
+            conn = store_module.connect(db)
+            try:
+                conn.execute("PRAGMA busy_timeout = 0")
+                store_module.record_main_event(
+                    conn,
+                    kind="session_start",
+                    target="rota",
+                    actor="hook",
+                    at="2026-12-07T00:00:02+00:00",
+                )
+            finally:
+                conn.close()
+
+    clock = Clock(write_while_waiting)
+    assert wait(db, clock, after_id=before) is True
