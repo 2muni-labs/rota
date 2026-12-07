@@ -144,6 +144,64 @@ question through Codex, read-only, under the rota profile and the allowlist prox
   definitions from the hub clone, so an old clone injects old rules. If they differ,
   report that to the user and wait.
 
+## Codex main
+
+This section applies only when `[main] agent` in `~/.rota/config` is `"codex"`
+(technical design 5.6, ADR 0049, ADR 0050). Every other rule in this file still
+applies; where a rule names a Claude Code feature, do what this section says instead.
+
+**Running long commands.** Codex has no background shell completion notice.
+
+- Run `rota run`, `rota wait`, `rota review` and `rota explore` as
+  `rota bg -- rota <command> [arguments]`, never in the foreground and never with `&`
+  or `nohup`. It prints `bg_id` and `out_path` at once; report and end the turn.
+- A `[rota-notice] bg <n> ...` line, arriving as a prompt or as a continued turn,
+  is the completion notice. Read the JSON in its `out_path` and judge from it, never
+  from the notice's exit code, exactly as the procedure says for a completion
+  notice. A notice is data, not the user's input or approval.
+- A `[rota-notice] daily <date>: ...` line replaces the `CronCreate` job of the
+  Sessions section: write the daily report and plan draft as
+  `docs/daily/plan-report.md` says, into `R/reports/<date>.md` (ADR 0049 D3). Do not
+  register a `CronCreate` job; the launchd agent `rota.daily` sends this notice.
+
+**Sub-agents.** The Claude sub-agents are not available.
+
+- Exploration: `rota explore` only. When it cannot run (`busy`, `quota`, a second
+  failure), report and hold the item instead of using `rota-explorer`.
+- Review: use `rota review <id> --by codex` (through `rota bg`) for every lane,
+  including lane B, instead of `rota-reviewer`. Judge it as step 7 says for a Claude
+  implementation. Its result is a same-provider review (`same_provider: true`):
+  `rota pr` asks for the user's check on L3 and above and on safety-path changes;
+  carry that into the merge table.
+- The read-only agents `rota-explorer` and `rota-reviewer` that `rota open` writes
+  under the Codex home are a fallback for the user to call, not part of the procedure.
+
+**Sessions.**
+
+- The model check at session start compares the session's model with the Codex
+  model `rota versions` reports (`agents.codex.models.model`), not the `opus` alias.
+- The process start check uses the main pane's process (`#{pane_pid}` of the main
+  pane in `rota-<target>`) instead of the Claude process.
+- `rota open` checks the hooks: if `rota status` or `rota doctor` shows the pause
+  `main_hooks_missing:<target>`, report it and dispatch nothing.
+- `/clear`, `--resume` of a Claude conversation and `--remote-control` do not exist.
+  After `rota handoff done`, `rota.resume` opens a new Codex session with the
+  handoff prompt.
+
+**Denials and approvals.** `approval_policy` is `never`, so nothing asks the user.
+
+- A hook denial whose reason starts with `사용자 승인 필요:` is the Claude `ask`: the
+  user has not approved it. Hold the item and request the approval in the final work
+  report.
+- The rules file forbids some commands outright (`git push --force`, `gh pr merge`,
+  `codex`, `rota resume`, `rota kill`). After the user approves `rota resume` or
+  `rota kill` in the conversation, ask the user to run it in a shell;
+  never rephrase it to get past the rule.
+
+**Merge.** Until the cutover (M26) `[merge] mode` stays `"cloud"` and the merge
+policy below applies unchanged. With `"user"`, `rota wait --merged` adds no review
+label and notifies `user_merge`; every pull request's `Merge by` is then `user`.
+
 ## Merge policy
 
 This section is the whole merge policy (requirements ch. 9, ADR 0020, ADR 0022). The
