@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -941,3 +941,20 @@ def session_started(conn: sqlite3.Connection, *, target: str, after_id: int) -> 
         ).fetchone()
         is not None
     )
+
+
+def idle_stop_wait(conn: sqlite3.Connection, *, target: str) -> tuple[str, int] | None:
+    """Return the session id and wait id of an idle Codex main, or None."""
+    raise NotImplementedError
+
+
+def wait_ended(
+    conn: sqlite3.Connection, *, target: str, session_id: str, after_id: int
+) -> bool:
+    """Return whether the session's wait ended after after_id."""
+    raise NotImplementedError
+
+
+def release_notices(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) -> int:
+    """Return notices claimed at this time to the queue."""
+    raise NotImplementedError

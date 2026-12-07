@@ -2040,3 +2040,142 @@ def test_session_started_needs_a_later_session_start_of_the_target(
     assert store.session_started(conn, target="a", after_id=old) is True
     assert store.session_started(conn, target="a", after_id=new) is False
     assert store.session_started(conn, target="c", after_id=0) is False
+
+
+# m-notice-idle: idle Codex wait, wait end and notice release
+
+
+def _session_start(conn: sqlite3.Connection, target: str, sid: str | None) -> int:
+    return store.record_main_event(
+        conn,
+        kind="session_start",
+        target=target,
+        actor="hook",
+        at="2026-12-07T00:00:00+00:00",
+        session_id=sid,
+    )
+
+
+def _wait(
+    conn: sqlite3.Connection,
+    target: str,
+    sid: str,
+    *,
+    kind: str = "wait_start",
+    note: str = "idle_stop",
+) -> int:
+    return store.record_wait(
+        conn,
+        kind=kind,
+        target=target,
+        session_id=sid,
+        note=note,
+        at="2026-12-07T00:00:01+00:00",
+    )
+
+
+def test_idle_stop_wait_without_events_is_none(conn: sqlite3.Connection) -> None:
+    assert store.idle_stop_wait(conn, target="a") is None
+
+
+def test_idle_stop_wait_names_the_session_and_its_wait(
+    conn: sqlite3.Connection,
+) -> None:
+    _session_start(conn, "a", "s-1")
+    wait_id = _wait(conn, "a", "s-1")
+    assert store.idle_stop_wait(conn, target="a") == ("s-1", wait_id)
+
+
+def test_idle_stop_wait_uses_the_last_wait_row(conn: sqlite3.Connection) -> None:
+    _session_start(conn, "a", "s-1")
+    _wait(conn, "a", "s-1")
+    _wait(conn, "a", "s-1", kind="wait_end", note="user_prompt_submit")
+    assert store.idle_stop_wait(conn, target="a") is None
+    second = _wait(conn, "a", "s-1")
+    assert store.idle_stop_wait(conn, target="a") == ("s-1", second)
+
+
+@pytest.mark.parametrize("note", ["idle_prompt", "permission_prompt", "stop"])
+def test_idle_stop_wait_needs_the_idle_stop_note(
+    conn: sqlite3.Connection, note: str
+) -> None:
+    _session_start(conn, "a", "s-1")
+    _wait(conn, "a", "s-1", note=note)
+    assert store.idle_stop_wait(conn, target="a") is None
+
+
+def test_idle_stop_wait_needs_the_last_session(conn: sqlite3.Connection) -> None:
+    _session_start(conn, "a", "s-1")
+    _wait(conn, "a", "s-1")
+    _session_start(conn, "a", "s-2")
+    assert store.idle_stop_wait(conn, target="a") is None
+    _wait(conn, "a", "s-1")
+    assert store.idle_stop_wait(conn, target="a") is None
+    wait_id = _wait(conn, "a", "s-2")
+    assert store.idle_stop_wait(conn, target="a") == ("s-2", wait_id)
+
+
+def test_idle_stop_wait_refuses_a_session_start_without_an_id(
+    conn: sqlite3.Connection,
+) -> None:
+    _session_start(conn, "a", "s-1")
+    _session_start(conn, "a", None)
+    _wait(conn, "a", "s-1")
+    assert store.idle_stop_wait(conn, target="a") is None
+
+
+def test_idle_stop_wait_ignores_waits_before_the_session_start(
+    conn: sqlite3.Connection,
+) -> None:
+    _wait(conn, "a", "s-1")
+    _session_start(conn, "a", "s-1")
+    assert store.idle_stop_wait(conn, target="a") is None
+
+
+def test_idle_stop_wait_ignores_other_targets(conn: sqlite3.Connection) -> None:
+    _session_start(conn, "a", "s-1")
+    wait_id = _wait(conn, "a", "s-1")
+    _session_start(conn, "b", "s-9")
+    _wait(conn, "b", "s-9", kind="wait_end", note="user_prompt_submit")
+    assert store.idle_stop_wait(conn, target="a") == ("s-1", wait_id)
+    assert store.idle_stop_wait(conn, target="b") is None
+    assert store.idle_stop_wait(conn, target="c") is None
+
+
+def test_wait_ended_matches_target_session_and_id(conn: sqlite3.Connection) -> None:
+    start = _wait(conn, "a", "s-1")
+    assert store.wait_ended(conn, target="a", session_id="s-1", after_id=start) is False
+    _wait(conn, "a", "s-2", kind="wait_end", note="user_prompt_submit")
+    _wait(conn, "b", "s-1", kind="wait_end", note="user_prompt_submit")
+    _wait(conn, "a", "s-1", kind="wait_start")
+    assert store.wait_ended(conn, target="a", session_id="s-1", after_id=start) is False
+    end = _wait(conn, "a", "s-1", kind="wait_end", note="user_prompt_submit")
+    assert store.wait_ended(conn, target="a", session_id="s-1", after_id=start) is True
+    assert store.wait_ended(conn, target="a", session_id="s-1", after_id=end) is False
+
+
+def test_release_notices_returns_claimed_rows_to_the_queue(
+    conn: sqlite3.Connection,
+) -> None:
+    first = store.insert_notice(conn, target="a", text="one", created_at="t0")
+    second = store.insert_notice(conn, target="a", text="two", created_at="t0")
+    claimed = store.claim_notices(conn, target="a", at="t1")
+    assert [n.id for n in claimed] == [first, second]
+    assert store.release_notices(conn, ids=[first, second], at="t1") == 2
+    assert [n.id for n in store.pending_notices(conn, target="a")] == [first, second]
+    assert [n.id for n in store.claim_notices(conn, target="a", at="t2")] == [
+        first,
+        second,
+    ]
+
+
+def test_release_notices_leaves_rows_claimed_at_another_time(
+    conn: sqlite3.Connection,
+) -> None:
+    first = store.insert_notice(conn, target="a", text="one", created_at="t0")
+    store.claim_notices(conn, target="a", at="t1")
+    second = store.insert_notice(conn, target="a", text="two", created_at="t0")
+    store.claim_notices(conn, target="a", at="t2")
+    assert store.release_notices(conn, ids=[first, second], at="t2") == 1
+    assert [n.id for n in store.pending_notices(conn, target="a")] == [second]
+    assert store.release_notices(conn, ids=[], at="t1") == 0

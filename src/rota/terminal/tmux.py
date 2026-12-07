@@ -2,9 +2,11 @@
 
 import shlex
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Final
 
 from rota.terminal.base import (
     MainPaneStatus,
@@ -18,6 +20,7 @@ from rota.terminal.base import (
 )
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
+NOTICE_SUBMIT_DELAY_SEC: Final = 1.0
 
 
 def run_tmux(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -167,6 +170,16 @@ class TmuxTerminal:
             self._require_created(record, pane)
             self._run(["send-keys", "-t", pane, "-l", text])
             self._run(["send-keys", "-t", pane, "Enter"])
+
+    def paste_main(
+        self,
+        text: str,
+        *,
+        buffer: str,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Paste text into the main pane, then submit it after a second."""
+        raise NotImplementedError
 
     def close_pane(self, pane: str) -> None:
         with _record_lock(self.record):

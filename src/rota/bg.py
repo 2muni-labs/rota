@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Final
 
 from rota import config, store
+from rota.terminal.tmux import TmuxTerminal
 
 ALLOWED: Final = ("run", "wait", "review", "explore")
 WORKER_CODE: Final = (
@@ -138,6 +140,28 @@ def run_worker(
             created_at=now().isoformat(),
         )
     return exit_code
+
+
+SETTLE_TIMEOUT_SEC: Final = 10.0
+SETTLE_INTERVAL_SEC: Final = 0.2
+
+
+def notice_buffer(target: str) -> str:
+    """Return the tmux buffer name used to paste a target's notices."""
+    raise NotImplementedError
+
+
+def deliver_idle(
+    target: str,
+    *,
+    rota_home: Path,
+    terminal: TmuxTerminal | None = None,
+    now: Callable[[], datetime] = _now,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> tuple[int, ...]:
+    """Paste the queued notices into an idle Codex main pane."""
+    raise NotImplementedError
 
 
 def worker_main(argv: Sequence[str]) -> int:

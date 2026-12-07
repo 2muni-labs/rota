@@ -812,3 +812,101 @@ def test_respawn_main_reports_a_tmux_failure(fake: FakeTmux, record: Path) -> No
             cwd=Path("/repo"), env={}, command=["claude"]
         )
     assert load_record(record) == PaneRecord(session=SESSION, main_pane="%7")
+
+
+# paste_main (m-notice-idle)
+
+
+def test_the_submit_delay_matches_the_measurement() -> None:
+    from rota.terminal import tmux
+
+    assert tmux.NOTICE_SUBMIT_DELAY_SEC == 1.0
+
+
+def test_paste_main_pastes_waits_and_submits(fake: FakeTmux, record: Path) -> None:
+    terminal = opened(fake, record)
+    fake.stdout["list-panes"] = "%1|0\n%2|0\n"
+    order: list[object] = []
+    original = fake.__call__
+
+    def sleep(seconds: float) -> None:
+        order.append(("sleep", seconds))
+
+    def runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        order.append(list(argv))
+        return original(argv)
+
+    terminal.runner = runner
+    terminal.paste_main(
+        "[rota-notice] a\n[rota-notice] b", buffer="rota-notice-x", sleep=sleep
+    )
+    assert order == [
+        [
+            "/opt/tmux",
+            "list-panes",
+            "-s",
+            "-t",
+            f"={SESSION}",
+            "-F",
+            "#{pane_id}|#{pane_dead}",
+        ],
+        [
+            "/opt/tmux",
+            "set-buffer",
+            "-b",
+            "rota-notice-x",
+            "--",
+            "[rota-notice] a\n[rota-notice] b",
+        ],
+        ["/opt/tmux", "paste-buffer", "-p", "-d", "-b", "rota-notice-x", "-t", "%1"],
+        ("sleep", 1.0),
+        ["/opt/tmux", "send-keys", "-t", "%1", "Enter"],
+    ]
+
+
+@pytest.mark.parametrize("listing", ["%1|1\n", "%2|0\n", "", "%1\n"])
+def test_paste_main_refuses_a_dead_or_missing_main_pane(
+    fake: FakeTmux, record: Path, listing: str
+) -> None:
+    terminal = opened(fake, record)
+    fake.stdout["list-panes"] = listing
+    with pytest.raises(TerminalError):
+        terminal.paste_main("x", buffer="b", sleep=lambda _: None)
+    assert [call[1] for call in fake.calls] == ["list-panes"]
+
+
+def test_paste_main_without_a_record_refuses(fake: FakeTmux, record: Path) -> None:
+    terminal = TmuxTerminal(SESSION, record, runner=fake, tmux="/opt/tmux")
+    with pytest.raises(TerminalError):
+        terminal.paste_main("x", buffer="b", sleep=lambda _: None)
+    assert fake.calls == []
+
+
+def test_paste_main_refuses_a_record_of_another_session(
+    fake: FakeTmux, record: Path
+) -> None:
+    save_record(record, PaneRecord(session="rota-other", main_pane="%1"))
+    terminal = TmuxTerminal(SESSION, record, runner=fake, tmux="/opt/tmux")
+    with pytest.raises(TerminalError):
+        terminal.paste_main("x", buffer="b", sleep=lambda _: None)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("failing", "seen"),
+    [
+        ("list-panes", ["list-panes"]),
+        ("set-buffer", ["list-panes", "set-buffer"]),
+        ("paste-buffer", ["list-panes", "set-buffer", "paste-buffer"]),
+        ("send-keys", ["list-panes", "set-buffer", "paste-buffer", "send-keys"]),
+    ],
+)
+def test_paste_main_raises_on_a_failed_tmux_call(
+    fake: FakeTmux, record: Path, failing: str, seen: list[str]
+) -> None:
+    terminal = opened(fake, record)
+    fake.stdout["list-panes"] = "%1|0\n"
+    fake.fail[failing] = (1, "boom")
+    with pytest.raises(TerminalError):
+        terminal.paste_main("x", buffer="b", sleep=lambda _: None)
+    assert [call[1] for call in fake.calls] == seen
