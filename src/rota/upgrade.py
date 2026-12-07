@@ -32,6 +32,7 @@ RESUME_IDLE_BUNDLE: Final = timedelta(minutes=1)
 RESUME_CONFIRM: Final = timedelta(minutes=5)
 TMUX_TIMEOUT_SEC: Final = 10
 OPEN_TIMEOUT_SEC: Final = 120
+IDLE_NOTES: Final = {"claude": "idle_prompt", "codex": "idle_stop"}
 PS: Final = "/bin/ps"
 RULE_PATHS: Final = ("CLAUDE.md", "AGENTS.md", ".claude/", "config/")
 _BACKUP_PATTERN: Final = rf"state\.pre-{TAG_PATTERN}\.([0-9]{{8}}T[0-9]{{6}}Z)\.db"
@@ -104,6 +105,7 @@ class UpgradeEnv:
     now: Callable[[], datetime]
     targets: tuple[str, ...] = ()
     tmux: Path | None = None
+    main_agent: str = "claude"
 
 
 def parse_etime(text: str) -> timedelta:
