@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Sequence
 from contextlib import closing, nullcontext
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from rota import (
@@ -679,6 +679,60 @@ def _daily() -> tuple[int, dict[str, object]]:
     }
 
 
+def _daily_report(
+    report_date: str, secrets: list[str]
+) -> tuple[int, dict[str, object]]:
+    target = os.environ.get("ROTA_TARGET", "")
+    try:
+        config.validate_target_name(target)
+    except config.TargetNameError:
+        return 64, {
+            "ok": False,
+            "error": "usage",
+            "message": "ROTA_TARGET에 유효한 대상 이름을 설정해야 합니다.",
+        }
+
+    try:
+        valid_date = date.fromisoformat(report_date).isoformat() == report_date
+    except ValueError:
+        valid_date = False
+    if not valid_date:
+        return 64, {
+            "ok": False,
+            "error": "invalid_date",
+            "message": "보고 날짜는 YYYY-MM-DD 형식의 실제 날짜여야 합니다.",
+        }
+
+    rota_home, _ = _environment("daily")
+    path = config.target_paths(rota_home, target).root / "reports" / f"{report_date}.md"
+    try:
+        info = path.lstat()
+    except OSError:
+        info = None
+    if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        return 64, {
+            "ok": False,
+            "error": "report_missing",
+            "message": "내용이 있는 일반 일일 보고 파일이 필요합니다.",
+        }
+
+    outcome = _send_notification(
+        "daily_report",
+        settings=config.load_config(rota_home),
+        rota_home=rota_home,
+        home=Path.home(),
+        secrets=secrets,
+        target=target,
+        task_id=report_date,
+    )
+    return 0, {
+        "ok": True,
+        "target": target,
+        "date": report_date,
+        "notified": outcome.value,
+    }
+
+
 def _handoff_done() -> tuple[int, dict[str, object]]:
     """Record the end of the main session's bundle after checking its handoff."""
     target = os.environ.get("ROTA_TARGET")
@@ -1087,7 +1141,7 @@ def _execute(
         return _bg(args.argv)
     if args.command == "daily":
         if args.report is not None:
-            raise NotImplementedError
+            return _daily_report(args.report, secrets)
         return _daily()
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
