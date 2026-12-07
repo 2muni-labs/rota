@@ -37,10 +37,9 @@ what is specific to the hub.
 - The bot has no `workflows` permission, so every workflow change is a pull request
   the user opened. The Merge policy of `config/main.md` covers it: the user merges
   it personally and its `Merge by` is `user` (ADR 0039).
-- A harness pull request has no task, so it gets no `user_check` and no
-  `needs_review` notification. Its label is always `verify-deep`: after it is open,
-  run `rota wait --pr <number> --merged` in a background shell, which adds the label
-  once the `ci` check passes (ADR 0026, rota v0.18.0 and later). Check its changed
+- A harness pull request has no task, so it gets no `user_check`. Its label is always
+  `verify-deep`: after it is open, run `rota wait --pr <number> --merged` in a
+  background shell, which adds the label once the `ci` check passes (ADR 0026, rota v0.18.0 and later). Check its changed
   files against the hub target's `safety_paths` in `targets.toml` and mark them in
   the table. The list includes `targets.toml` itself.
 
