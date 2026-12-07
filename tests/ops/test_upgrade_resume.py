@@ -19,6 +19,7 @@ from rota import store, upgrade
 from rota.models import Grade, Lane, Task, TaskState
 from rota.terminal import PaneRecord, record_path, save_record
 from rota.upgrade import (
+    IDLE_NOTES,
     OPEN_TIMEOUT_SEC,
     PS,
     RESUME_CONFIRM,
@@ -809,10 +810,11 @@ def test_an_open_that_succeeded_records_resume_spawned(
 ) -> None:
     make_due(world, runner, "alpha", "%3")
     make_due(world, runner, "beta", "%4").open_code = 64
+    before = store.max_event_id(world.conn)
     env = session_env(world, runner, "alpha", "beta")
     resume_sessions(world.conn, env, installed_at=NOW - timedelta(minutes=50))
     assert [row[1:] for row in main_events(world.conn, "resume_spawned")] == [
-        ("alpha", "upgrade", None, NOW.isoformat())
+        ("alpha", "upgrade", str(before), NOW.isoformat())
     ]
 
 
@@ -1300,3 +1302,213 @@ def test_resume_only_releases_the_lock(world: World, runner: SessionRunner) -> N
     resume_only(world, runner, "sample")
     with (world.rota_home / "upgrade.lock").open("a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+# Codex main (m-resume-codex)
+
+
+def codex_env(world: World, runner: SessionRunner, *targets: str) -> UpgradeEnv:
+    return replace(session_env(world, runner, *targets), main_agent="codex")
+
+
+def codex_due(world: World, runner: SessionRunner, target: str = "sample") -> bool:
+    return resume_due(
+        world.conn,
+        codex_env(world, runner, target),
+        target,
+        installed_at=None,
+        rules_at=None,
+        now=NOW,
+    )
+
+
+def make_codex_bundle_due(
+    world: World, runner: SessionRunner, target: str, pane: str, *, idle: timedelta
+) -> Session:
+    item = make_bundle_due(world, runner, target, pane)
+    world.conn.execute("DELETE FROM events WHERE kind = 'wait_start'")
+    wait(world.conn, target, note="idle_stop", at=NOW - idle)
+    return item
+
+
+def test_the_idle_notes_match_the_design() -> None:
+    assert IDLE_NOTES == {"claude": "idle_prompt", "codex": "idle_stop"}
+
+
+def test_the_upgrade_env_defaults_to_a_claude_main(world: World) -> None:
+    assert world.env().main_agent == "claude"
+
+
+def test_a_codex_main_resumes_one_minute_after_an_idle_stop(
+    world: World, runner: SessionRunner
+) -> None:
+    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=1))
+    assert codex_due(world, runner) is True
+
+
+def test_a_codex_main_waits_the_whole_minute(
+    world: World, runner: SessionRunner
+) -> None:
+    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(seconds=59))
+    assert codex_due(world, runner) is False
+
+
+def test_a_codex_main_does_not_resume_on_an_idle_prompt(
+    world: World, runner: SessionRunner
+) -> None:
+    make_bundle_due(world, runner, "sample", "%3")
+    assert codex_due(world, runner) is False
+
+
+def test_a_claude_main_does_not_resume_on_an_idle_stop(
+    world: World, runner: SessionRunner
+) -> None:
+    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=5))
+    assert fresh(world, runner) is False
+
+
+def test_a_codex_wait_that_ended_is_not_due(
+    world: World, runner: SessionRunner
+) -> None:
+    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=5))
+    wait(
+        world.conn,
+        "sample",
+        kind="wait_end",
+        note="user_prompt_submit",
+        at=NOW - timedelta(minutes=4),
+    )
+    assert codex_due(world, runner) is False
+
+
+def test_an_unknown_main_agent_never_resumes(
+    world: World, runner: SessionRunner
+) -> None:
+    make_bundle_due(world, runner, "sample", "%3")
+    env = replace(session_env(world, runner, "sample"), main_agent="other")
+    assert (
+        resume_due(world.conn, env, "sample", installed_at=None, rules_at=None, now=NOW)
+        is False
+    )
+
+
+def test_resume_sessions_opens_a_due_codex_main(
+    world: World, runner: SessionRunner
+) -> None:
+    make_codex_bundle_due(world, runner, "alpha", "%3", idle=timedelta(minutes=2))
+    env = codex_env(world, runner, "alpha")
+    assert resume_sessions(world.conn, env, installed_at=None) == (("alpha",), ())
+    assert runner.opens() == [[str(ROTA), "open", "alpha", "--resume", "--no-attach"]]
+
+
+def test_a_session_start_during_the_open_confirms_the_resume(
+    world: World, runner: SessionRunner
+) -> None:
+    """Codex rota open returns after session_start, so it lands before the spawn."""
+    make_codex_bundle_due(world, runner, "alpha", "%3", idle=timedelta(minutes=2))
+    inner_open = runner.sessions["alpha"]
+    original = runner.__call__
+
+    def opening(
+        args: Sequence[str], *, timeout: float, input: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if list(args)[1:2] == ["open"]:
+            store.record_main_event(
+                world.conn,
+                kind="session_start",
+                target="alpha",
+                actor="hook",
+                at=NOW.isoformat(),
+            )
+        return original(args, timeout=timeout, input=input)
+
+    assert inner_open.open_code == 0
+    env = replace(codex_env(world, runner, "alpha"), run=opening)
+    assert resume_sessions(world.conn, env, installed_at=None) == (("alpha",), ())
+    later = replace(env, now=lambda: NOW + timedelta(minutes=30))
+    assert check_stuck(world.conn, later) == ()
+    assert main_events(world.conn, "resume_stuck") == []
+    assert world.notes == []
+
+
+def test_a_session_start_older_than_the_spawn_note_does_not_confirm(
+    world: World, runner: SessionRunner
+) -> None:
+    store.record_main_event(
+        world.conn,
+        kind="session_start",
+        target="alpha",
+        actor="hook",
+        at=(NOW - timedelta(minutes=40)).isoformat(),
+    )
+    before = store.max_event_id(world.conn)
+    spawn = store.record_main_event(
+        world.conn,
+        kind="resume_spawned",
+        target="alpha",
+        actor="upgrade",
+        at=(NOW - timedelta(minutes=30)).isoformat(),
+        note=str(before),
+    )
+    assert check_stuck(world.conn, session_env(world, runner, "alpha")) == ("alpha",)
+    assert main_events(world.conn, "resume_stuck")[0][3] == str(spawn)
+
+
+def test_a_session_start_of_another_target_after_the_note_does_not_confirm(
+    world: World, runner: SessionRunner
+) -> None:
+    before = store.max_event_id(world.conn)
+    store.record_main_event(
+        world.conn,
+        kind="session_start",
+        target="beta",
+        actor="hook",
+        at=(NOW - timedelta(minutes=31)).isoformat(),
+    )
+    store.record_main_event(
+        world.conn,
+        kind="resume_spawned",
+        target="alpha",
+        actor="upgrade",
+        at=(NOW - timedelta(minutes=30)).isoformat(),
+        note=str(before),
+    )
+    assert check_stuck(world.conn, session_env(world, runner, "alpha")) == ("alpha",)
+
+
+@pytest.mark.parametrize("note", ["x", "-1", "1.5", ""])
+def test_a_spawn_note_that_is_not_an_event_id_keeps_the_old_check(
+    world: World, runner: SessionRunner, note: str
+) -> None:
+    store.record_main_event(
+        world.conn,
+        kind="session_start",
+        target="alpha",
+        actor="hook",
+        at=(NOW - timedelta(minutes=40)).isoformat(),
+    )
+    store.record_main_event(
+        world.conn,
+        kind="resume_spawned",
+        target="alpha",
+        actor="upgrade",
+        at=(NOW - timedelta(minutes=30)).isoformat(),
+        note=note,
+    )
+    assert check_stuck(world.conn, session_env(world, runner, "alpha")) == ("alpha",)
+
+
+def test_a_failed_event_id_read_records_a_spawn_without_a_note(
+    world: World, runner: SessionRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_due(world, runner, "alpha", "%3")
+
+    def broken(conn: sqlite3.Connection) -> int:
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(store, "max_event_id", broken)
+    env = session_env(world, runner, "alpha")
+    assert resume_sessions(
+        world.conn, env, installed_at=NOW - timedelta(minutes=50)
+    ) == (("alpha",), ())
+    assert [row[3] for row in main_events(world.conn, "resume_spawned")] == [None]
