@@ -945,16 +945,50 @@ def session_started(conn: sqlite3.Connection, *, target: str, after_id: int) -> 
 
 def idle_stop_wait(conn: sqlite3.Connection, *, target: str) -> tuple[str, int] | None:
     """Return the session id and wait id of an idle Codex main, or None."""
-    raise NotImplementedError
+    row = conn.execute(
+        """WITH latest_session AS (
+            SELECT id, session_id FROM events
+            WHERE target = ? AND kind = 'session_start'
+            ORDER BY id DESC LIMIT 1
+        )
+        SELECT e.session_id, e.id, e.kind, e.note, s.session_id
+        FROM events AS e JOIN latest_session AS s ON e.id > s.id
+        WHERE e.target = ? AND e.kind IN ('wait_start', 'wait_end')
+        ORDER BY e.id DESC LIMIT 1""",
+        (target, target),
+    ).fetchone()
+    if row is None:
+        return None
+    session_id, wait_id, kind, note, latest_session_id = row
+    if (
+        latest_session_id is not None
+        and session_id == latest_session_id
+        and kind == "wait_start"
+        and note == "idle_stop"
+    ):
+        return session_id, wait_id
+    return None
 
 
 def wait_ended(
     conn: sqlite3.Connection, *, target: str, session_id: str, after_id: int
 ) -> bool:
     """Return whether the session's wait ended after after_id."""
-    raise NotImplementedError
+    return (
+        conn.execute(
+            "SELECT 1 FROM events WHERE kind = 'wait_end' AND target = ? "
+            "AND session_id = ? AND id > ? LIMIT 1",
+            (target, session_id, after_id),
+        ).fetchone()
+        is not None
+    )
 
 
 def release_notices(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) -> int:
     """Return notices claimed at this time to the queue."""
-    raise NotImplementedError
+    with transaction(conn):
+        cursor = conn.executemany(
+            "UPDATE notices SET delivered_at = NULL WHERE id = ? AND delivered_at = ?",
+            ((notice_id, at) for notice_id in ids),
+        )
+        return cursor.rowcount

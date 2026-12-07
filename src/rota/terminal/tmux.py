@@ -179,7 +179,24 @@ class TmuxTerminal:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """Paste text into the main pane, then submit it after a second."""
-        raise NotImplementedError
+        with _record_lock(self.record):
+            pane = self._load().main_pane
+            result = self._run(
+                [
+                    "list-panes",
+                    "-s",
+                    "-t",
+                    f"={self.session}",
+                    "-F",
+                    "#{pane_id}|#{pane_dead}",
+                ]
+            )
+            if f"{pane}|0" not in result.stdout.splitlines():
+                raise TerminalError("Recorded main pane is missing or dead")
+            self._run(["set-buffer", "-b", buffer, "--", text])
+            self._run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane])
+            sleep(NOTICE_SUBMIT_DELAY_SEC)
+            self._run(["send-keys", "-t", pane, "Enter"])
 
     def close_pane(self, pane: str) -> None:
         with _record_lock(self.record):
