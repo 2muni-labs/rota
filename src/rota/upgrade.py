@@ -246,7 +246,8 @@ def _resume_check(
             ORDER BY id DESC LIMIT 1""",
             (target,),
         ).fetchone()
-        if wait is None or wait[:2] != ("wait_start", "idle_prompt"):
+        idle_note = IDLE_NOTES.get(env.main_agent)
+        if idle_note is None or wait is None or wait[:2] != ("wait_start", idle_note):
             return not_due
         if now - datetime.fromisoformat(wait[2]) < idle:
             return not_due
@@ -264,7 +265,7 @@ def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
         with store.transaction(conn):
             # A newer start or stuck event supersedes the last spawn.
             event = conn.execute(
-                """SELECT id, kind, at FROM events
+                """SELECT id, kind, at, note FROM events
                 WHERE target = ? AND kind IN (
                     'resume_spawned', 'session_start', 'resume_stuck'
                 )
@@ -273,7 +274,7 @@ def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
             ).fetchone()
             if event is None or event[1] != "resume_spawned":
                 continue
-            spawn_id, _, at = event
+            spawn_id, _, at, note = event
             try:
                 spawned_at = datetime.fromisoformat(at)
             except ValueError, TypeError:
@@ -283,6 +284,11 @@ def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
             now = env.now()
             if now - spawned_at < RESUME_CONFIRM:
                 continue
+            # Codex can record session_start before rota open returns.
+            if isinstance(note, str) and re.fullmatch(r"[0-9]+", note):
+                with suppress(ValueError, OverflowError):
+                    if store.session_started(conn, target=target, after_id=int(note)):
+                        continue
             store.record_main_event(
                 conn,
                 kind="resume_stuck",
@@ -316,6 +322,9 @@ def resume_sessions(
         if check is None:
             continue
         if check == "due":
+            before_open = None
+            with suppress(Exception):
+                before_open = store.max_event_id(conn)
             try:
                 result = env.run(
                     [str(env.rota), "open", target, "--resume", "--no-attach"],
@@ -331,6 +340,7 @@ def resume_sessions(
                         target=target,
                         actor="upgrade",
                         at=env.now().isoformat(),
+                        note=str(before_open) if before_open is not None else None,
                     )
                 resumed.append(target)
                 continue

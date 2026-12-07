@@ -620,6 +620,7 @@ def _upgrade(
         now=now,
         targets=tuple(sorted(targets)),
         tmux=_find_executable("tmux"),
+        main_agent=settings.main_agent,
     )
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
         if args.resume_only:
