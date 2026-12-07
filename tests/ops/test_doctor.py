@@ -77,6 +77,7 @@ class Harness:
         self.free: list[int] = [50 * GB]
         self.statuses: dict[str, MainPaneStatus | Exception] = {}
         self.terminals: list[tuple[str, Path]] = []
+        self.pane_paths: list[object] = []
         self.sent: list[dict[str, object]] = []
         self.outcome = notify.Outcome.SENT
         self.collected: list[dict[str, object]] = []
@@ -111,14 +112,17 @@ class Harness:
 
     def terminal(self, session: str, record: Path) -> Harness._Terminal:
         self.terminals.append((session, record))
-        return Harness._Terminal(self.statuses[session])
+        return Harness._Terminal(self.statuses[session], self.pane_paths)
 
     class _Terminal:
-        def __init__(self, status: MainPaneStatus | Exception) -> None:
+        def __init__(
+            self, status: MainPaneStatus | Exception, paths: list[object]
+        ) -> None:
             self.status = status
+            self.paths = paths
 
-        def main_pane_status(self, claude: object) -> MainPaneStatus:
-            assert claude == CLAUDE
+        def main_pane_status(self, program: object) -> MainPaneStatus:
+            self.paths.append(program)
             if isinstance(self.status, Exception):
                 raise self.status
             return self.status
@@ -2102,7 +2106,9 @@ def test_agent_latest_runs_after_agent_versions_with_the_hub(
     items = [c.item for c in report.checks]
     assert items[-2:] == ["agent_versions", "agent_latest"]
     assert result_of(report, "agent_latest") == (CheckLevel.OK, None)
-    assert check.calls == [{"rota_home": rota_home, "hub": HUB, "now": NOW}]
+    assert check.calls == [
+        {"rota_home": rota_home, "hub": HUB, "now": NOW, "skip_claude": False}
+    ]
 
 
 def test_without_a_hub_agent_latest_is_skipped(h: Harness) -> None:
@@ -2213,3 +2219,132 @@ def test_list_errors_follow_the_item_errors_in_order(
         "paused TypeError",
     )
     assert "private" not in str(report)
+
+
+# A Codex main without Claude (technical design 5.6, m-claude-retire)
+
+SKIP = Config(codex_path=CODEX, retention_days=30, main_agent="codex")
+
+
+def test_settings_for_a_codex_main_without_claude_skip_claude() -> None:
+    assert SKIP.skip_claude is True
+    assert SETTINGS.skip_claude is False
+
+
+def test_a_claude_main_pane_is_checked_with_the_claude_path(
+    h: Harness, rota_home: Path
+) -> None:
+    add_target(h, "one")
+    record_for(rota_home, "one")
+    h.statuses["rota-one"] = MainPaneStatus.ALIVE
+    h.go()
+    assert h.pane_paths == [CLAUDE]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        SKIP,
+        Config(
+            claude_path=CLAUDE, codex_path=CODEX, retention_days=30, main_agent="codex"
+        ),
+    ],
+    ids=["no-claude", "with-claude"],
+)
+def test_a_codex_main_pane_is_checked_with_the_codex_path(
+    h: Harness, rota_home: Path, settings: Config
+) -> None:
+    add_target(h, "one")
+    record_for(rota_home, "one")
+    h.statuses["rota-one"] = MainPaneStatus.ALIVE
+    found = check(h.go(settings=settings), "main_session", "one")
+    assert (found.level, found.detail) == (CheckLevel.OK, None)
+    assert h.pane_paths == [CODEX]
+
+
+def test_a_codex_main_without_a_codex_path_is_a_warning(
+    h: Harness, rota_home: Path
+) -> None:
+    add_target(h, "one")
+    record_for(rota_home, "one")
+    settings = Config(claude_path=CLAUDE, retention_days=30, main_agent="codex")
+    found = check(h.go(settings=settings), "main_session", "one")
+    assert (found.level, found.detail) == (CheckLevel.WARN, "not_configured")
+    assert h.terminals == []
+
+
+def test_a_skipped_claude_auth_is_ok_without_a_command(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    report = h.go(settings=SKIP)
+    assert result_of(report, "claude_auth") == (
+        CheckLevel.OK,
+        "skipped:not_configured",
+    )
+    assert not any(argv[0] == str(CLAUDE) for argv in h.commands)
+    assert "claude_auth" not in pauses(conn)
+    assert "doctor_claude_auth" not in h.events()
+
+
+def test_a_skipped_claude_auth_lifts_an_earlier_claude_auth_pause(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    h.results["claude"] = (1, "")
+    assert h.go().paused == ("claude_auth",)
+    assert h.go(settings=SKIP).paused == ()
+    assert pauses(conn) == []
+
+
+def test_agent_versions_checks_only_codex_when_claude_is_skipped(
+    h: Harness, conn: sqlite3.Connection, rota_home: Path
+) -> None:
+    report = h.go(settings=SKIP)
+    assert result_of(report, "agent_versions") == (CheckLevel.OK, None)
+    assert h.current_calls == []
+    assert h.codex_calls == [{"rota_home": rota_home, "codex_path": CODEX}]
+    assert pauses(conn) == []
+
+
+def test_a_skipped_claude_lifts_an_earlier_agent_unverified_pause(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    h.current = CurrentCheck("no_record", None, None)
+    h.go()
+    assert pauses(conn) == ["agent_unverified"]
+    assert h.go(settings=SKIP).paused == ()
+    assert pauses(conn) == []
+
+
+def test_an_unverified_codex_still_fails_when_claude_is_skipped(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    h.codex_current = CurrentCheck("no_record", None, None)
+    report = h.go(settings=SKIP)
+    assert result_of(report, "agent_versions") == (CheckLevel.FAIL, "codex=no_record")
+    assert pauses(conn) == ["agent_unverified"]
+
+
+def test_a_codex_auth_failure_still_pauses_when_claude_is_skipped(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    h.results["codex"] = (1, "")
+    assert h.go(settings=SKIP).paused == ("codex_auth",)
+
+
+def test_agent_latest_passes_skip_claude(h: Harness, rota_home: Path) -> None:
+    check_latest = LatestCheck((CheckLevel.OK, None))
+    h.go(settings=SKIP, hub=HUB, check_latest=check_latest)
+    assert check_latest.calls == [
+        {"rota_home": rota_home, "hub": HUB, "now": NOW, "skip_claude": True}
+    ]
+
+
+def test_a_skipped_claude_pass_has_no_failure_or_notice(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    report = h.go(
+        settings=SKIP, hub=HUB, check_latest=LatestCheck((CheckLevel.OK, None))
+    )
+    assert [c for c in report.checks if c.level is not CheckLevel.OK] == []
+    assert report.paused == ()
+    assert h.events() == []

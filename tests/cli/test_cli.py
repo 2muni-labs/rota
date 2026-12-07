@@ -7813,3 +7813,129 @@ def test_wait_pr_passes_the_merge_mode(
     code, data = rota("wait", "--pr", "7", "--merged", unchecked=True)
     assert code == 0, data
     assert seen["merge_mode"] == "user"
+
+
+# Claude items skipped for a Codex main (technical design 5.6, m-claude-retire)
+
+SKIP_CONFIG = f'[main]\nagent = "codex"\n[agents]\ncodex = "{CODEX_BIN}"\n'
+SKIPPED_REPORT = {
+    "status": "skipped",
+    "reason": "not_configured",
+    "current": None,
+    "latest": None,
+    "candidate": None,
+    "checks": [],
+    "warnings": [],
+}
+SKIPPED_CURRENT = {"status": "skipped", "reason": "not_configured", "version": None}
+
+
+@pytest.mark.usefixtures("selfcheckable")
+def test_selfcheck_skips_claude_for_a_codex_main(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(env.rota_home / "config", SKIP_CONFIG)
+    run = fake_run_claude(monkeypatch)
+    codex = fake_run_codex(monkeypatch)
+    current = fake_current(monkeypatch)
+    sent = fake_send(monkeypatch)
+    code, data = rota("selfcheck")
+    assert code == 0, data
+    assert data == {
+        "ok": True,
+        "claude": SKIPPED_REPORT,
+        "codex": CODEX_REPORT.to_json(),
+        "current": {"claude": SKIPPED_CURRENT, "codex": CODEX_OK.to_json()},
+        "paused": [],
+    }
+    assert list(data["current"]) == ["claude", "codex"]  # type: ignore[arg-type]
+    assert run == [] and current == [] and sent == []
+    assert len(codex) == 1
+    assert pause_rows(env) == []
+
+
+@pytest.mark.usefixtures("selfcheckable")
+def test_selfcheck_exit_follows_codex_when_claude_is_skipped(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(env.rota_home / "config", SKIP_CONFIG)
+    fake_run_claude(monkeypatch)
+    report = CodexReport("error", "state", None, None, None, (), (), False, None)
+    fake_run_codex(monkeypatch, report)
+    code, data = rota("selfcheck")
+    assert code == 20
+    assert data["error"] == "selfcheck_error"
+    assert data["claude"] == SKIPPED_REPORT
+
+
+@pytest.mark.usefixtures("selfcheckable")
+def test_selfcheck_with_claude_configured_still_runs_claude(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(
+        env.rota_home / "config",
+        f'[main]\nagent = "codex"\n{AGENTS_CONFIG}',
+    )
+    run = fake_run_claude(monkeypatch)
+    code, data = rota("selfcheck")
+    assert code == 0, data
+    assert data["claude"] == CLAUDE_REPORT.to_json()
+    assert data["current"] == CURRENTS_OK
+    assert len(run) == 1
+
+
+@pytest.mark.usefixtures("selfcheckable")
+@pytest.mark.parametrize(
+    "args", [("--apply",), ("--apply", "claude"), ("--rollback", "claude")]
+)
+def test_selfcheck_refuses_a_claude_switch_when_claude_is_skipped(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...]
+) -> None:
+    write(env.rota_home / "config", SKIP_CONFIG)
+    apply = fake_switch(monkeypatch, "apply_claude", APPLIED)
+    rollback = fake_switch(monkeypatch, "rollback_claude", ROLLED_BACK)
+    code, data = rota("selfcheck", *args, unchecked=True)
+    assert_error((code, data), USAGE, "not_configured")
+    assert data["message"] == "Claude 경로가 설정되지 않았습니다."
+    assert apply == [] and rollback == []
+
+
+@pytest.mark.usefixtures("selfcheckable")
+def test_selfcheck_still_switches_codex_when_claude_is_skipped(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(env.rota_home / "config", SKIP_CONFIG)
+    switch = SwitchReport("applied", None, "0.172.0", "0.171.0", None, ())
+    recorder = Recorder(switch)
+    monkeypatch.setattr(selfcheck_codex, "apply_codex", recorder)
+    code, data = rota("selfcheck", "--apply", "codex")
+    assert code == 0, data
+    assert data["switch"] == switch.to_json()
+    assert len(recorder) == 1
+
+
+def test_versions_skips_claude_for_a_codex_main(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    versions_setup(env, monkeypatch)
+    codex = env.home / "fakebin" / "codex"
+    write(
+        env.rota_home / "config",
+        f'[main]\nagent = "codex"\n[agents]\ncodex = "{codex}"\n',
+    )
+    code, data = rota("versions")
+    assert code == 0, data
+    assert contract_errors("versions", data) == []
+    claude = data["agents"]["claude"]  # type: ignore[index]
+    assert (claude["status"], claude["reason"]) == ("skipped", "not_configured")
+    assert claude["installed"] is None and claude["baseline"] is None
+    assert data["agents"]["codex"]["installed"] == "0.171.0"  # type: ignore[index]
+
+
+def test_versions_for_a_claude_main_has_no_skip_status(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    versions_setup(env, monkeypatch)
+    code, data = rota("versions")
+    assert code == 0, data
+    assert "status" not in data["agents"]["claude"]  # type: ignore[operator]

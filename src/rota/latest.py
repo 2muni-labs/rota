@@ -224,9 +224,16 @@ def write_record(path: Path, record: LatestRecord) -> None:
 
 
 def refresh(
-    *, rota_home: Path, hub: Path, now: datetime, fetch: Fetch = http_fetch
+    *,
+    rota_home: Path,
+    hub: Path,
+    now: datetime,
+    fetch: Fetch = http_fetch,
+    skip_claude: bool = False,
 ) -> LatestRecord:
     """Return a record no older than CHECK_INTERVAL, fetching when needed."""
+    if skip_claude:
+        raise NotImplementedError
     path = latest_path(rota_home)
     record = read_record(path)
     if record is not None:
@@ -264,9 +271,16 @@ def current_versions(rota_home: Path) -> dict[str, str | None]:
 
 
 def check(
-    *, rota_home: Path, hub: Path, now: datetime, fetch: Fetch = http_fetch
+    *,
+    rota_home: Path,
+    hub: Path,
+    now: datetime,
+    fetch: Fetch = http_fetch,
+    skip_claude: bool = False,
 ) -> tuple[CheckLevel, str | None]:
     """Judge the doctor agent_latest item."""
+    if skip_claude:
+        raise NotImplementedError
     record = refresh(rota_home=rota_home, hub=hub, now=now, fetch=fetch)
     currents = current_versions(rota_home)
     level = CheckLevel.OK

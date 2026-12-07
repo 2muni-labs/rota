@@ -171,8 +171,11 @@ def build_report(
     tmux_path: Path | None,
     rota_version: str,
     run: Run = selfcheck.run_command,
+    skip_claude: bool = False,
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
+    if skip_claude:
+        raise NotImplementedError
     try:
         pins = {
             "claude": selfcheck.load_pins(hub).claude,

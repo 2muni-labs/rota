@@ -549,3 +549,80 @@ def test_build_report_writes_nothing(rota_home: Path, hub: Path) -> None:
     build(rota_home, hub, FakeRun(standard_answers(hub)))
     after = {p: p.read_bytes() for p in rota_home.rglob("*") if p.is_file()}
     assert after == before
+
+
+# A Codex main without Claude (technical design 5.6, m-claude-retire)
+
+SKIPPED_CLAUDE = {
+    "status": "skipped",
+    "reason": "not_configured",
+    "installed": None,
+    "baseline": None,
+    "current": None,
+    "previous": None,
+    "latest": None,
+    "latest_checked_at": None,
+    "behind": None,
+    "candidate": None,
+    "models": None,
+    "remeasure": {"blocking": [], "warn": []},
+    "commands": {"apply": None, "rollback": None},
+}
+
+
+def test_a_skipped_claude_reports_nothing_and_runs_nothing(
+    rota_home: Path, hub: Path
+) -> None:
+    write_agents(
+        rota_home,
+        {
+            "claude": {
+                "current": entry("2.1.330"),
+                "previous": entry("2.1.320"),
+                "candidate": candidate(),
+            },
+            "codex": {"current": entry("0.171.0")},
+        },
+    )
+    write_latest(rota_home, "2.1.331", None)
+    run = FakeRun(standard_answers(hub))
+    result = versions.build_report(
+        rota_home=rota_home,
+        hub=hub,
+        claude_path=None,
+        codex_path=CODEX,
+        tmux_path=TMUX,
+        rota_version="0.24.0",
+        run=run,
+        skip_claude=True,
+    )
+    assert result["agents"]["claude"] == SKIPPED_CLAUDE
+    assert result["agents"]["codex"]["installed"] == "0.171.0"
+    assert result["agents"]["codex"]["current"] == "0.171.0"
+    assert str(CLAUDE) not in [call[0][0] for call in run.calls]
+
+
+def test_a_skipped_claude_keeps_the_codex_object_unchanged(
+    rota_home: Path, hub: Path
+) -> None:
+    write_agents(rota_home, {"codex": {"current": entry("0.171.0")}})
+    plain = build(rota_home, hub, FakeRun(standard_answers(hub)), claude_path=None)
+    skipped = versions.build_report(
+        rota_home=rota_home,
+        hub=hub,
+        claude_path=None,
+        codex_path=CODEX,
+        tmux_path=TMUX,
+        rota_version="0.24.0",
+        run=FakeRun(standard_answers(hub)),
+        skip_claude=True,
+    )
+    assert skipped["agents"]["codex"] == plain["agents"]["codex"]
+    assert skipped["rota"] == plain["rota"]
+    assert skipped["tools"] == plain["tools"]
+
+
+def test_skip_claude_defaults_to_false(rota_home: Path, hub: Path) -> None:
+    result = build(rota_home, hub, FakeRun(standard_answers(hub)))
+    assert "status" not in result["agents"]["claude"]
+    assert result["agents"]["claude"]["installed"] == "2.1.330"
