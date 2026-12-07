@@ -202,7 +202,7 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
     commands.add_parser("bg").add_argument("argv", nargs=argparse.REMAINDER)
-    commands.add_parser("daily")
+    commands.add_parser("daily").add_argument("--report")
     commands.add_parser("next")
     commands.add_parser("notify").add_subparsers(
         dest="notify_command", required=True
@@ -1086,6 +1086,8 @@ def _execute(
     if args.command == "bg":
         return _bg(args.argv)
     if args.command == "daily":
+        if args.report is not None:
+            raise NotImplementedError
         return _daily()
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
