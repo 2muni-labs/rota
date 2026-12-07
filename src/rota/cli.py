@@ -1711,6 +1711,7 @@ def _command(
             ),
             interval_sec=args.interval,
             max_wait_min=args.max_wait,
+            merge_mode=settings.merge_mode,
         )
         code = {
             waiter.Outcome.MERGED: 0,
