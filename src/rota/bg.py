@@ -209,19 +209,45 @@ KST: Final = timezone(timedelta(hours=9))
 
 def kst_date(now: datetime) -> str:
     """Return the Korean calendar date of now."""
-    raise NotImplementedError
+    return now.astimezone(KST).date().isoformat()
 
 
 def daily_notice_text(date: str) -> str:
     """Return the daily report request notice of a date."""
-    raise NotImplementedError
+    return (
+        f"[rota-notice] daily {date}: "
+        "docs/daily/plan-report.md대로 일일 보고와 계획 초안을 쓰세요"
+    )
 
 
 def queue_daily(
     rota_home: Path, *, targets: Sequence[str], main_agent: str, now: datetime
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Queue the daily report request once per target for a Codex main."""
-    raise NotImplementedError
+    if main_agent != "codex":
+        return (), ()
+
+    text = daily_notice_text(kst_date(now))
+    created_at = now.isoformat()
+    queued: list[str] = []
+    existing: list[str] = []
+    with (
+        closing(store.connect(config.state_db_path(rota_home))) as conn,
+        store.transaction(conn),
+    ):
+        for target in sorted(targets):
+            notice_id = store.insert_daily_notice(
+                conn, target=target, text=text, created_at=created_at
+            )
+            if notice_id is None:
+                existing.append(target)
+            else:
+                queued.append(target)
+
+    for target in queued:
+        with suppress(Exception):
+            deliver_idle(target, rota_home=rota_home)
+    return tuple(queued), tuple(existing)
 
 
 def worker_main(argv: Sequence[str]) -> int:

@@ -998,4 +998,11 @@ def insert_daily_notice(
     conn: sqlite3.Connection, *, target: str, text: str, created_at: str
 ) -> int | None:
     """Insert a daily notice unless the target already has one with this text."""
-    raise NotImplementedError
+    with transaction(conn):
+        existing = conn.execute(
+            "SELECT 1 FROM notices WHERE target = ? AND text = ? LIMIT 1",
+            (target, text),
+        ).fetchone()
+        if existing is not None:
+            return None
+        return insert_notice(conn, target=target, text=text, created_at=created_at)
