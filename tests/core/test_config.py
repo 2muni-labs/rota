@@ -1360,3 +1360,34 @@ def test_skip_claude_only_for_a_codex_main_without_claude(
 ) -> None:
     write(config_path(tmp_path), f'[main]\nagent = "{agent}"\n[agents]\n{agents}')
     assert load_config(tmp_path).skip_claude is expected
+
+
+# [merge] mode (technical design 5.6, m-merge-user-mode)
+
+
+def test_merge_mode_defaults_to_cloud(tmp_path: Path) -> None:
+    assert load_config(tmp_path / "none").merge_mode == "cloud"
+    write(config_path(tmp_path), "[limits]\ntotal = 3\n")
+    assert load_config(tmp_path).merge_mode == "cloud"
+    assert Config().merge_mode == "cloud"
+
+
+@pytest.mark.parametrize("mode", ["cloud", "user"])
+def test_merge_mode_accepts_cloud_and_user(tmp_path: Path, mode: str) -> None:
+    write(config_path(tmp_path), f'[merge]\nmode = "{mode}"\n')
+    assert load_config(tmp_path).merge_mode == mode
+
+
+@pytest.mark.parametrize(
+    "value", ['"User"', '"CLOUD"', '""', '"auto"', "1", "true", '["user"]']
+)
+def test_merge_mode_rejects_other_values(tmp_path: Path, value: str) -> None:
+    write(config_path(tmp_path), f"[merge]\nmode = {value}\n")
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
+
+
+def test_merge_table_rejects_unknown_keys(tmp_path: Path) -> None:
+    write(config_path(tmp_path), '[merge]\nmode = "user"\nlabel = "x"\n')
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)

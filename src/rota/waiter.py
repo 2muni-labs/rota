@@ -198,6 +198,7 @@ def wait_for_merge(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _now,
+    merge_mode: str = "cloud",
 ) -> MergeWaitReport:
     """Check a pull request until it is merged, closed, needs the main, or times out."""
     return _wait(
@@ -349,6 +350,7 @@ def wait_for_pull_request(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _now,
+    merge_mode: str = "cloud",
 ) -> MergeWaitReport:
     """Wait for a pull request without a task, as wait_for_merge does."""
     pr_url = pull_request_url(pr, github=target.github)

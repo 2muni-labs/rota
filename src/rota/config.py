@@ -130,6 +130,7 @@ class Config:
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
     main_agent: str = "claude"
+    merge_mode: str = "cloud"
 
     @property
     def skip_claude(self) -> bool:

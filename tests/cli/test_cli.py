@@ -7745,3 +7745,71 @@ def test_other_config_errors_stay_refused(rota: Call, env: Env) -> None:
     commit_tests(prepare(rota, env))
     write(env.rota_home / "config", '[main]\nagent = "codex"\nx = 1\n')
     assert_error(rota("dispatch", TASK, unchecked=True), USAGE, "refused")
+
+
+# [merge] mode reaches the waiter (m-merge-user-mode)
+
+
+@pytest.mark.parametrize("mode", [None, "cloud", "user"])
+@pytest.mark.usefixtures("target")
+def test_wait_passes_the_merge_mode(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch, mode: str | None
+) -> None:
+    if mode is not None:
+        write(config.config_path(env.rota_home), f'[merge]\nmode = "{mode}"\n')
+    insert(env, pr_url=URL)
+    seen: dict[str, object] = {}
+
+    def fake(
+        conn: sqlite3.Connection, task_id: str, **kwargs: object
+    ) -> waiter.MergeWaitReport:
+        seen.update(kwargs)
+        return waiter.MergeWaitReport(
+            task_id=task_id,
+            state=TaskState.PR_OPEN,
+            pr_url=URL,
+            pr_state="MERGED",
+            merged=True,
+            merged_at=None,
+            checks=1,
+            outcome=waiter.Outcome.MERGED,
+            review_label=None,
+            failed_checks=(),
+            notified=(),
+        )
+
+    monkeypatch.setattr(waiter, "wait_for_merge", fake)
+    code, data = rota("wait", TASK, "--merged")
+    assert code == 0, data
+    assert seen["merge_mode"] == (mode or "cloud")
+
+
+@pytest.mark.usefixtures("pr_session")
+def test_wait_pr_passes_the_merge_mode(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(config.config_path(env.rota_home), '[merge]\nmode = "user"\n')
+    seen: dict[str, object] = {}
+
+    def fake(
+        conn: sqlite3.Connection, pr: str, **kwargs: object
+    ) -> waiter.MergeWaitReport:
+        seen.update(kwargs)
+        return waiter.MergeWaitReport(
+            task_id=None,
+            state=None,
+            pr_url=URL,
+            pr_state="MERGED",
+            merged=True,
+            merged_at=None,
+            checks=1,
+            outcome=waiter.Outcome.MERGED,
+            review_label=None,
+            failed_checks=(),
+            notified=(),
+        )
+
+    monkeypatch.setattr(waiter, "wait_for_pull_request", fake)
+    code, data = rota("wait", "--pr", "7", "--merged", unchecked=True)
+    assert code == 0, data
+    assert seen["merge_mode"] == "user"
