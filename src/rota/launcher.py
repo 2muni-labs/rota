@@ -41,6 +41,11 @@ MAIN_HOOKS_WARNING: Final = (
 SESSION_START_TIMEOUT_SEC: Final = 60.0
 
 
+def main_hooks_pause(target: str) -> str:
+    """Return the pause reason of a target whose main hooks did not start."""
+    return f"{MAIN_HOOKS_PAUSE}:{target}"
+
+
 def _codex_hook(command: str, timeout: int = 10) -> dict[str, object]:
     return {"type": "command", "command": command, "timeout": timeout}
 

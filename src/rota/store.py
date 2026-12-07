@@ -676,15 +676,6 @@ def remove_pause(conn: sqlite3.Connection, reason: str) -> bool:
         return cursor.rowcount > 0
 
 
-def remove_pause_for(conn: sqlite3.Connection, reason: str, *, note: str) -> bool:
-    """Remove a pause reason only when its note names this value."""
-    with transaction(conn):
-        cursor = conn.execute(
-            "DELETE FROM pauses WHERE reason = ? AND note = ?", (reason, note)
-        )
-        return cursor.rowcount > 0
-
-
 def list_pauses(conn: sqlite3.Connection) -> tuple[Pause, ...]:
     """Return pause reasons ordered by reason."""
     rows = conn.execute("SELECT reason, since, note FROM pauses ORDER BY reason")

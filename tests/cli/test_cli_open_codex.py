@@ -214,7 +214,7 @@ def test_a_missing_session_start_pauses_dispatch(
     assert code == 0, data
     assert data["opened"] is True
     assert data["warnings"][-1] == launcher.MAIN_HOOKS_WARNING
-    assert pause_rows(env) == [("main_hooks_missing", TARGET)]
+    assert pause_rows(env) == [(f"main_hooks_missing:{TARGET}", TARGET)]
 
 
 def test_a_found_session_start_lifts_the_pause(
@@ -222,7 +222,10 @@ def test_a_found_session_start_lifts_the_pause(
 ) -> None:
     with connect(env) as conn:
         store.add_pause(
-            conn, "main_hooks_missing", since="2026-12-07T00:00:00+00:00", note=TARGET
+            conn,
+            f"main_hooks_missing:{TARGET}",
+            since="2026-12-07T00:00:00+00:00",
+            note=TARGET,
         )
     code, data = rota("open", TARGET)
     assert code == 0, data
@@ -235,14 +238,32 @@ def test_a_found_session_start_keeps_another_targets_pause(
 ) -> None:
     since = "2026-12-07T00:00:00+00:00"
     with connect(env) as conn:
-        store.add_pause(conn, "main_hooks_missing", since=since, note="other")
+        store.add_pause(conn, "main_hooks_missing:other", since=since, note="other")
     code, data = rota("open", TARGET)
     assert code == 0, data
     assert launcher.MAIN_HOOKS_WARNING not in data["warnings"]
     with connect(env) as conn:
         assert [(p.reason, p.note) for p in store.list_pauses(conn)] == [
-            ("main_hooks_missing", "other")
+            ("main_hooks_missing:other", "other")
         ]
+
+
+def test_a_missing_session_start_keeps_another_targets_pause(
+    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    since = "2026-12-07T00:00:00+00:00"
+    with connect(env) as conn:
+        store.add_pause(conn, "main_hooks_missing:other", since=since, note="other")
+    monkeypatch.setattr(launcher, "wait_for_session_start", Recorder(False))
+    code, data = rota("open", TARGET)
+    assert code == 0, data
+    with connect(env) as conn:
+        assert sorted((p.reason, p.note) for p in store.list_pauses(conn)) == sorted(
+            [
+                ("main_hooks_missing:other", "other"),
+                (f"main_hooks_missing:{TARGET}", TARGET),
+            ]
+        )
 
 
 def test_attaching_to_an_existing_session_checks_the_codex_pane(

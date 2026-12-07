@@ -1485,6 +1485,7 @@ def wait(db: Path, clock: Clock, *, after_id: int, target_name: str = "rota") ->
 
 def test_session_start_constants() -> None:
     assert launcher.MAIN_HOOKS_PAUSE == "main_hooks_missing"
+    assert launcher.main_hooks_pause("demo") == "main_hooks_missing:demo"
     assert launcher.SESSION_START_TIMEOUT_SEC == 60.0
     assert "60초" in launcher.MAIN_HOOKS_WARNING
 

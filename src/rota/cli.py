@@ -1305,14 +1305,12 @@ def _execute(
                 if missing_main_hooks:
                     store.add_pause(
                         conn,
-                        launcher.MAIN_HOOKS_PAUSE,
+                        launcher.main_hooks_pause(target.name),
                         since=datetime.now(UTC).isoformat(),
                         note=target.name,
                     )
                 else:
-                    store.remove_pause_for(
-                        conn, launcher.MAIN_HOOKS_PAUSE, note=target.name
-                    )
+                    store.remove_pause(conn, launcher.main_hooks_pause(target.name))
         if opened:
             watch_pane = terminal.terminal_split(
                 ["rota", "watch", "--panels"], target=main_pane, percent=40
