@@ -6,8 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from rota import bg, config, store
-from test_cli import Call, Env, env, rota, write  # noqa: F401
+from rota import bg, config, notify, store
+from test_cli import (  # noqa: F401
+    Call,
+    Env,
+    assert_error,
+    env,
+    rota,
+    write,
+)
 from test_cli_upgrade import write_targets
 
 NOW = datetime(2026, 12, 7, 23, 57, tzinfo=UTC)
@@ -81,3 +88,151 @@ def test_rota_daily_for_a_claude_main_queues_nothing(
         "existing": [],
     }
     assert daily == []
+
+
+# rota daily --report (m-daily-report-notify)
+
+REPORT_DATE = "2026-12-08"
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch, env: Env) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake(event: str, **kwargs: object) -> notify.Outcome:
+        calls.append({"event": event, **kwargs})
+        return notify.Outcome.SENT
+
+    monkeypatch.setattr(notify, "send", fake)
+    monkeypatch.setenv("ROTA_TARGET", "sample")
+    return calls
+
+
+def report_path(env: Env, target: str = "sample", date: str = REPORT_DATE) -> Path:
+    return config.target_paths(env.rota_home, target).root / "reports" / f"{date}.md"
+
+
+def test_rota_daily_report_sends_daily_report(
+    rota: Call, env: Env, sent: list[dict[str, object]]
+) -> None:
+    write(report_path(env), "# 일일 보고\n")
+    code, data = rota("daily", "--report", REPORT_DATE, unchecked=True)
+    assert code == 0, data
+    assert data == {
+        "ok": True,
+        "target": "sample",
+        "date": REPORT_DATE,
+        "notified": "sent",
+    }
+    [call] = sent
+    assert call["event"] == "daily_report"
+    assert (call["target"], call["task_id"]) == ("sample", REPORT_DATE)
+    assert call.get("dedup", True) is True
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [notify.Outcome.DISABLED, notify.Outcome.FAILED, notify.Outcome.SUPPRESSED],
+)
+def test_the_notification_result_never_fails_the_command(
+    rota: Call,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: list[dict[str, object]],
+    outcome: notify.Outcome,
+) -> None:
+    monkeypatch.setattr(notify, "send", lambda event, **kwargs: outcome)
+    write(report_path(env), "# 일일 보고\n")
+    code, data = rota("daily", "--report", REPORT_DATE, unchecked=True)
+    assert code == 0, data
+    assert data["notified"] == outcome.value
+
+
+def test_a_missing_report_is_refused_without_a_notification(
+    rota: Call, env: Env, sent: list[dict[str, object]]
+) -> None:
+    assert_error(
+        rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "report_missing"
+    )
+    assert sent == []
+
+
+def test_an_empty_report_is_refused(
+    rota: Call, env: Env, sent: list[dict[str, object]]
+) -> None:
+    write(report_path(env), "")
+    assert_error(
+        rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "report_missing"
+    )
+    assert sent == []
+
+
+def test_a_report_of_another_target_does_not_count(
+    rota: Call, env: Env, sent: list[dict[str, object]]
+) -> None:
+    write(report_path(env, target="other"), "# 일일 보고\n")
+    assert_error(
+        rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "report_missing"
+    )
+    assert sent == []
+
+
+def test_a_symlinked_report_is_refused(
+    rota: Call, env: Env, tmp_path: Path, sent: list[dict[str, object]]
+) -> None:
+    real = tmp_path / "elsewhere.md"
+    real.write_text("# 일일 보고\n", encoding="utf-8")
+    path = report_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(real)
+    assert_error(
+        rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "report_missing"
+    )
+    assert sent == []
+
+
+def test_a_directory_is_not_a_report(
+    rota: Call, env: Env, sent: list[dict[str, object]]
+) -> None:
+    report_path(env).mkdir(parents=True)
+    assert_error(
+        rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "report_missing"
+    )
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "date", ["2026-12-32", "2026-2-08", "20261208", "2026-12-08x", "../x", ""]
+)
+def test_an_invalid_date_is_refused(
+    rota: Call, env: Env, sent: list[dict[str, object]], date: str
+) -> None:
+    assert_error(rota("daily", "--report", date, unchecked=True), 64, "invalid_date")
+    assert sent == []
+
+
+@pytest.mark.parametrize("value", [None, "", "../x", "Bad Name"])
+def test_the_report_needs_a_valid_target(
+    rota: Call,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: list[dict[str, object]],
+    value: str | None,
+) -> None:
+    if value is None:
+        monkeypatch.delenv("ROTA_TARGET", raising=False)
+    else:
+        monkeypatch.setenv("ROTA_TARGET", value)
+    assert_error(rota("daily", "--report", REPORT_DATE, unchecked=True), 64, "usage")
+    assert sent == []
+
+
+def test_rota_daily_without_report_still_queues(
+    rota: Call, env: Env, daily: list[str], sent: list[dict[str, object]]
+) -> None:
+    write_targets(env)
+    set_main(env, "codex")
+    code, data = rota("daily", unchecked=True)
+    assert code == 0, data
+    assert set(data) == {"ok", "date", "main_agent", "queued", "existing"}
+    assert sent == []

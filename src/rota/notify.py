@@ -55,6 +55,7 @@ def validate_event(event: str) -> None:
             "upgrade_done",
             "upgrade_failed",
             "resume_stuck",
+            "daily_report",
         }
         and not re.fullmatch(r"doctor_[a-z0-9_]+", event)
     ):
@@ -84,7 +85,8 @@ def message(event: str, *, target: str = "", task_id: str = "") -> str:
     if target:
         text += f" target={target}"
     if task_id:
-        text += f" task={task_id}"
+        label = "date" if event == "daily_report" else "task"
+        text += f" {label}={task_id}"
     if event == "upgrade_done" and target:
         text += f" next=rota open {target} --resume"
     if event == "resume_stuck" and target:

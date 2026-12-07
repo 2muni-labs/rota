@@ -141,6 +141,7 @@ def test_notify_state_path_sits_in_rota_home(tmp_path: Path) -> None:
         "doctor_a_1",
         "upgrade_done",
         "upgrade_failed",
+        "daily_report",
     ],
 )
 def test_known_events_are_valid(event: str) -> None:
@@ -166,6 +167,9 @@ def test_known_events_are_valid(event: str) -> None:
         "upgrade",
         "upgrade_",
         "upgrade_other",
+        "daily",
+        "daily_report_",
+        "daily_reports",
     ],
 )
 def test_unknown_events_raise(event: str) -> None:
@@ -819,3 +823,37 @@ def test_the_resume_stuck_message_names_the_attach_command() -> None:
         == "rota resume_stuck target=sample next=tmux attach -t rota-sample"
     )
     assert message("resume_stuck") == "rota resume_stuck"
+
+
+# daily_report (technical design 5.6, m-daily-report-notify)
+
+
+def test_the_daily_report_key_is_the_target_and_date() -> None:
+    assert (
+        dedup_key("daily_report", target="sample", task_id="2026-12-08")
+        == "sample|daily_report|2026-12-08"
+    )
+
+
+def test_daily_reports_of_different_dates_or_targets_differ() -> None:
+    keys = {
+        dedup_key("daily_report", target=t, task_id=d)
+        for t in ("a", "b")
+        for d in ("2026-12-08", "2026-12-09")
+    }
+    assert len(keys) == 4
+
+
+@pytest.mark.parametrize(
+    ("target", "date", "text"),
+    [
+        ("sample", "2026-12-08", "rota daily_report target=sample date=2026-12-08"),
+        ("sample", "", "rota daily_report target=sample"),
+        ("", "2026-12-08", "rota daily_report date=2026-12-08"),
+        ("", "", "rota daily_report"),
+    ],
+)
+def test_the_daily_report_message_names_the_date(
+    target: str, date: str, text: str
+) -> None:
+    assert message("daily_report", target=target, task_id=date) == text
