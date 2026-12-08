@@ -15,7 +15,6 @@ from rota import (
     gc,
     latest,
     lifecycle,
-    notify,
     selfcheck,
     service,
     store,
@@ -70,7 +69,6 @@ def run_doctor(
     run: service.Runner = service.run_command,
     free_bytes: Callable[[Path], int] = _free_bytes,
     terminal: service.TerminalFactory = TmuxTerminal,
-    send: Callable[..., notify.Outcome] = notify.send,
     collect: Callable[..., GcReport] = gc.collect,
     kill: Callable[..., KillReport] = lifecycle.kill_task,
     check_current: Callable[
@@ -85,7 +83,6 @@ def run_doctor(
     errors: list[str] = []
     gc_report: GcReport | None = None
     at = now.isoformat()
-    severity = {CheckLevel.OK: 0, CheckLevel.WARN: 1, CheckLevel.FAIL: 2}
 
     def inspect_item(item: str, target: str) -> tuple[CheckLevel, str | None] | None:
         nonlocal gc_report
@@ -164,35 +161,12 @@ def run_doctor(
             checks.append(
                 DoctorCheck(target=target, item=item, level=level, detail=detail, at=at)
             )
-            previous = next(
-                (
-                    row.level
-                    for row in store.list_doctor_checks(conn)
-                    if row.target == target and row.item == item
-                ),
-                CheckLevel.OK,
-            )
-            recorded_level = level
-            if severity[level] > severity[previous]:
-                # Network I/O must finish before taking the database write lock.
-                outcome = send(
-                    f"doctor_{item}",
-                    settings=settings,
-                    rota_home=rota_home,
-                    home=home,
-                    now=now,
-                    target=target,
-                    level=level.value,
-                )
-                if outcome in (notify.Outcome.FAILED, notify.Outcome.SUPPRESSED):
-                    recorded_level = previous
-
             with store.transaction(conn):
                 store.record_doctor_check(
                     conn,
                     target=target,
                     item=item,
-                    level=recorded_level,
+                    level=level,
                     detail=detail,
                     at=at,
                 )
@@ -250,16 +224,6 @@ def run_doctor(
             )
             if report.failure_reason is FailureReason.ABORTED:
                 killed.append(task.id)
-                send(
-                    "doctor_stuck_task",
-                    settings=settings,
-                    rota_home=rota_home,
-                    home=home,
-                    now=now,
-                    target=task.target,
-                    task_id=task.id,
-                    dedup=False,
-                )
         except Exception as exc:
             errors.append(f"stuck_task/{task.id} {type(exc).__name__}")
 

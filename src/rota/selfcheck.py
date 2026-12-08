@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from rota import notify, signature
+from rota import signature
 from rota.config import Config
 
 AGENTS_FORMAT = 1
@@ -63,7 +63,6 @@ Command = Callable[[Sequence[str], float], subprocess.CompletedProcess[str]]
 Session = Callable[
     [Sequence[str], Path, Mapping[str, str], float], subprocess.CompletedProcess[str]
 ]
-Notify = Callable[..., notify.Outcome]
 
 
 # Default implementations
@@ -897,7 +896,6 @@ class ClaudeReport:
     checks: tuple[CheckResult, ...]
     warnings: tuple[str, ...]
     reused: bool
-    notified: str | None
     models: dict[str, str] | None = None
 
     def to_json(self) -> dict[str, object]:
@@ -910,7 +908,6 @@ class ClaudeReport:
             "checks": [asdict(check) for check in self.checks],
             "warnings": list(self.warnings),
             "reused": self.reused,
-            "notified": self.notified,
             "models": self.models,
         }
 
@@ -926,7 +923,6 @@ def run_claude(
     download: Download = http_download,
     command: Command = run_command,
     session: Session = run_session,
-    send: Notify = notify.send,
     machine: str | None = None,
     environ: Mapping[str, str] | None = None,
     python: str | None = None,
@@ -943,7 +939,6 @@ def run_claude(
             download,
             command,
             session,
-            send,
             platform.machine() if machine is None else machine,
             os.environ if environ is None else environ,
             sys.executable if python is None else python,
@@ -966,7 +961,7 @@ def run_claude(
         reason = "internal"
     if run is not None:
         return run.report("error", reason)
-    return ClaudeReport("error", reason, None, None, None, (), (), False, None)
+    return ClaudeReport("error", reason, None, None, None, (), (), False)
 
 
 class _StateWriteError(Exception):
@@ -984,7 +979,6 @@ class _ClaudeRun:
     download: Download
     command: Command
     session: Session
-    send: Notify
     machine: str
     environ: Mapping[str, str]
     python: str
@@ -1001,7 +995,6 @@ class _ClaudeRun:
         reason: str | None = None,
         *,
         reused: bool = False,
-        notified: str | None = None,
     ) -> ClaudeReport:
         return ClaudeReport(
             status,
@@ -1012,7 +1005,6 @@ class _ClaudeRun:
             self.checks,
             self.warnings,
             reused,
-            notified,
             self.models,
         )
 
@@ -1153,19 +1145,7 @@ class _ClaudeRun:
             and isinstance(old_candidate.get("path"), str)
         ):
             _remove_binary(Path(old_candidate["path"]), layout, protected)
-        event = "selfcheck_ready" if status == "ready" else "selfcheck_failed"
-        try:
-            notified = self.send(
-                event,
-                settings=self.settings,
-                rota_home=self.rota_home,
-                home=self.home,
-                now=self.now,
-                target=f"claude@{self.candidate}",
-            ).value
-        except Exception:
-            notified = "failed"
-        return self.report(status, reason, notified=notified)
+        return self.report(status, reason)
 
     def bootstrap(
         self,

@@ -321,9 +321,7 @@ def _check_agent(
     *,
     settings: config.Config,
     rota_home: Path,
-    home: Path,
     now: datetime,
-    secrets: list[str],
 ) -> dict[str, selfcheck.CurrentCheck]:
     currents: dict[str, selfcheck.CurrentCheck] = {}
     currents["claude"] = (
@@ -347,17 +345,9 @@ def _check_agent(
                 else f"{current.status}:{current.reason}"
             )
             details.append(f"{agent}={detail}")
-        if store.add_pause(
+        store.add_pause(
             conn, AGENT_PAUSE, since=now.isoformat(), note=",".join(details)
-        ):
-            _send_notification(
-                "agent_unverified",
-                settings=settings,
-                rota_home=rota_home,
-                home=home,
-                secrets=secrets,
-                target=",".join(unverified),
-            )
+        )
     return currents
 
 
@@ -760,14 +750,6 @@ def _fulltest(
                 }:
                     continue
             failed = True
-            _send_notification(
-                "fulltest_failed",
-                settings=settings,
-                rota_home=rota_home,
-                home=Path.home(),
-                secrets=secrets,
-                target=target.name,
-            )
     if failed:
         return 20, {
             "ok": False,
@@ -1167,9 +1149,7 @@ def _execute(
                 conn,
                 settings=settings,
                 rota_home=rota_home,
-                home=home,
                 now=datetime.now(UTC),
-                secrets=secrets,
             )
             selfcheck_warnings = launcher.selfcheck_warnings(
                 currents, _ready_candidate(rota_home)
@@ -1479,9 +1459,7 @@ def _command(
             conn,
             settings=settings,
             rota_home=rota_home,
-            home=home,
             now=now,
-            secrets=secrets,
         )
         output.update(
             current={agent: current.to_json() for agent, current in currents.items()},

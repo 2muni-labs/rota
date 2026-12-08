@@ -1,6 +1,5 @@
 """Hook runner and fail-open handlers other than PreToolUse."""
 
-import io
 import json
 import os
 import re
@@ -12,7 +11,7 @@ from contextlib import closing, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from rota import config, guard, notify, render, runner, scheduler, store
+from rota import config, guard, render, runner, scheduler, store
 from rota.models import FailureReason, Outcome, TaskState
 
 Alive = Callable[[int, str], bool]
@@ -297,7 +296,6 @@ def handle_notification(
     environ: Mapping[str, str],
     *,
     now: datetime | None = None,
-    transport: notify.Transport = notify.urllib_transport,
 ) -> str:
     try:
         target = environ.get("ROTA_TARGET")
@@ -312,24 +310,6 @@ def handle_notification(
     except Exception as exc:
         _log(environ, now, "notification", type(exc).__name__)
         return ""
-    if kind == "permission_prompt":
-        try:
-            rota_home = config.rota_home(environ)
-            outcome = notify.send(
-                "input_wait",
-                settings=config.load_config(rota_home),
-                rota_home=rota_home,
-                home=Path(environ["HOME"]),
-                now=now,
-                target=target,
-                task_id="main",
-                transport=transport,
-                stderr=io.StringIO(),
-            )
-            if outcome in (notify.Outcome.FAILED, notify.Outcome.REFUSED_PERMISSIONS):
-                _log(environ, now, "notification", outcome.value)
-        except Exception as exc:
-            _log(environ, now, "notification", type(exc).__name__)
     try:
         start_wait(environ, payload, note=kind, now=now)
     except Exception as exc:
