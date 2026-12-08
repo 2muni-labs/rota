@@ -4181,6 +4181,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
         "agent_versions": "fail",
         "agent_latest": "ok",
         "notify_config": "ok",
+        "obsolete_config": "ok",
     }
     details = {check["item"]: check["detail"] for check in data["checks"]}  # type: ignore[attr-defined]
     assert details["agent_latest"] == "claude=no_record"

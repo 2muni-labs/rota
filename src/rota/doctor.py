@@ -111,6 +111,11 @@ def run_doctor(
                 return CheckLevel.WARN, "obsolete"
             return CheckLevel.OK, None
 
+        if item == "obsolete_config":
+            if settings.obsolete_config_keys:
+                return CheckLevel.WARN, ",".join(settings.obsolete_config_keys)
+            return CheckLevel.OK, None
+
         if item == "agent_versions":
             currents: dict[str, selfcheck.CurrentCheck] = {}
             currents["claude"] = (
@@ -205,6 +210,7 @@ def run_doctor(
         "agent_versions",
         "agent_latest",
         "notify_config",
+        "obsolete_config",
     ):
         process_item(item)
 

@@ -102,6 +102,17 @@ class Limits:
     lane_a: int = 2
 
 
+# Settings removed by ADR 0052, in the order rota doctor reports them.
+OBSOLETE_CONFIG_KEYS: tuple[str, ...] = (
+    "agents.codex",
+    "agents.mise",
+    "limits.lane_b",
+    "usage_limit_patterns.codex",
+    "main.agent",
+    "merge.mode",
+)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Config:
     """Contents of ~/.rota/config."""
@@ -111,6 +122,7 @@ class Config:
     reservation_ttl_min: int = 10
     limits: Limits = field(default_factory=Limits)
     notify_config_obsolete: bool = False
+    obsolete_config_keys: tuple[str, ...] = ()
     claude_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
@@ -617,12 +629,20 @@ def load_config(home: Path) -> Config:
                 raise ConfigError("Invalid usage pattern") from exc
         if provider == "claude":
             patterns[provider] = tuple(values)
+    # Every table named here was checked by _table above.
+    obsolete_config_keys = tuple(
+        dotted
+        for dotted in OBSOLETE_CONFIG_KEYS
+        for table, key in (dotted.split("."),)
+        if key in data.get(table, {})
+    )
     return Config(
         terminal_backend=backend,
         retention_days=_positive_integer(data.get("retention_days", 30)),
         reservation_ttl_min=_positive_integer(data.get("reservation_ttl_min", 10)),
         limits=limits,
         notify_config_obsolete="notify" in data,
+        obsolete_config_keys=obsolete_config_keys,
         claude_path=agent_paths.get("claude"),
         usage_limit_patterns=patterns,
         disk_warn_gb=disk_warn_gb,
