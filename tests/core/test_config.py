@@ -16,7 +16,6 @@ from rota.config import (
     Config,
     ConfigError,
     Limits,
-    MainAgentInvalidError,
     Target,
     TargetNameError,
     add_target,
@@ -1307,30 +1306,46 @@ def test_bad_upgrade_settings_are_refused(tmp_path: Path, text: str) -> None:
         load_config(tmp_path)
 
 
-# [main] agent (technical design 5.6, m-main-agent-config)
-
-
-def test_main_agent_defaults_to_claude(tmp_path: Path) -> None:
-    assert load_config(tmp_path / "none").main_agent == "claude"
-    write(config_path(tmp_path), "[limits]\ntotal = 3\n")
-    assert load_config(tmp_path).main_agent == "claude"
-    assert Config().main_agent == "claude"
-
-
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_main_agent_accepts_claude_and_codex(tmp_path: Path, agent: str) -> None:
-    write(config_path(tmp_path), f'[main]\nagent = "{agent}"\n')
-    assert load_config(tmp_path).main_agent == agent
+# [main] agent and [merge] mode are obsolete keys (ADR 0052, technical design 4.10)
 
 
 @pytest.mark.parametrize(
-    "value", ['"Codex"', '"CLAUDE"', '""', '"gpt"', "1", "true", '["codex"]']
+    "text",
+    ["", '[main]\nagent = "claude"\n', '[merge]\nmode = "cloud"\n'],
 )
-def test_main_agent_rejects_other_values(tmp_path: Path, value: str) -> None:
-    write(config_path(tmp_path), f"[main]\nagent = {value}\n")
-    with pytest.raises(MainAgentInvalidError):
+def test_the_only_value_of_an_obsolete_key_still_loads(
+    tmp_path: Path, text: str
+) -> None:
+    write(config_path(tmp_path), text)
+    settings = load_config(tmp_path)
+    for name in ("main_agent", "merge_mode", "skip_claude"):
+        assert not hasattr(settings, name)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[main]\nagent = "codex"\n',
+        '[main]\nagent = "gpt"\n',
+        "[main]\nagent = 1\n",
+        '[merge]\nmode = "user"\n',
+        '[merge]\nmode = "manual"\n',
+        "[merge]\nmode = true\n",
+    ],
+)
+def test_any_other_value_of_an_obsolete_key_is_refused(
+    tmp_path: Path, text: str
+) -> None:
+    write(config_path(tmp_path), text)
+    with pytest.raises(ConfigError):
         load_config(tmp_path)
-    assert issubclass(MainAgentInvalidError, ConfigError)
+
+
+def test_the_codex_main_config_names_are_gone() -> None:
+    from rota import config
+
+    for name in ("MainAgentInvalidError", "MERGE_MODES"):
+        assert not hasattr(config, name)
 
 
 def test_main_table_rejects_unknown_keys(tmp_path: Path) -> None:
@@ -1341,48 +1356,6 @@ def test_main_table_rejects_unknown_keys(tmp_path: Path) -> None:
 
 def test_main_must_be_a_table(tmp_path: Path) -> None:
     write(config_path(tmp_path), 'main = "codex"\n')
-    with pytest.raises(ConfigError):
-        load_config(tmp_path)
-
-
-@pytest.mark.parametrize(
-    ("agent", "agents", "expected"),
-    [
-        ("codex", "", True),
-        ("codex", 'codex = "/opt/codex"\n', True),
-        ("codex", 'claude = "/opt/claude"\n', False),
-        ("claude", "", False),
-        ("claude", 'claude = "/opt/claude"\n', False),
-    ],
-)
-def test_skip_claude_only_for_a_codex_main_without_claude(
-    tmp_path: Path, agent: str, agents: str, expected: bool
-) -> None:
-    write(config_path(tmp_path), f'[main]\nagent = "{agent}"\n[agents]\n{agents}')
-    assert load_config(tmp_path).skip_claude is expected
-
-
-# [merge] mode (technical design 5.6, m-merge-user-mode)
-
-
-def test_merge_mode_defaults_to_cloud(tmp_path: Path) -> None:
-    assert load_config(tmp_path / "none").merge_mode == "cloud"
-    write(config_path(tmp_path), "[limits]\ntotal = 3\n")
-    assert load_config(tmp_path).merge_mode == "cloud"
-    assert Config().merge_mode == "cloud"
-
-
-@pytest.mark.parametrize("mode", ["cloud", "user"])
-def test_merge_mode_accepts_cloud_and_user(tmp_path: Path, mode: str) -> None:
-    write(config_path(tmp_path), f'[merge]\nmode = "{mode}"\n')
-    assert load_config(tmp_path).merge_mode == mode
-
-
-@pytest.mark.parametrize(
-    "value", ['"User"', '"CLOUD"', '""', '"auto"', "1", "true", '["user"]']
-)
-def test_merge_mode_rejects_other_values(tmp_path: Path, value: str) -> None:
-    write(config_path(tmp_path), f"[merge]\nmode = {value}\n")
     with pytest.raises(ConfigError):
         load_config(tmp_path)
 

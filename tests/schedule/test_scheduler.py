@@ -19,7 +19,6 @@ from rota.scheduler import (
     BlockedChain,
     Decision,
     DispatchError,
-    LaneUnavailableError,
     NextReport,
     blocked_chains,
     dispatch,
@@ -1608,60 +1607,3 @@ def test_no_reservation_is_made_when_a_pause_races_with_reservations(
 
 
 # lanes C and D without Claude (technical design 5.6, m-main-agent-config)
-
-
-@pytest.mark.parametrize("lane", [Lane.C, Lane.D])
-def test_lane_unavailable_refuses_lanes_c_and_d_without_changes(
-    conn: sqlite3.Connection, repo: Path, lane: Lane
-) -> None:
-    base = git(repo, "rev-parse", "HEAD")
-    commit(repo, "test.txt")
-    add_task(conn, "a", lane=lane, worktree=str(repo), base_sha=base)
-    before = event_count(conn, "a")
-    with pytest.raises(LaneUnavailableError):
-        dispatch(
-            conn,
-            make_spec(lane=lane, model="sonnet"),
-            limits=LIMITS,
-            ttl_min=TTL,
-            now=NOW,
-            skip_claude=True,
-        )
-    assert issubclass(LaneUnavailableError, DispatchError)
-    assert state_of(conn, "a") is TaskState.PREPARED
-    task = get_task(conn, "a")
-    assert task is not None
-    assert task.test_sha is None
-    assert task.slot_expires_at is None
-    assert holders(conn) == set()
-    assert event_count(conn, "a") == before
-
-
-def test_skip_claude_does_not_affect_lane_b(
-    conn: sqlite3.Connection, repo: Path
-) -> None:
-    base = git(repo, "rev-parse", "HEAD")
-    commit(repo, "test.txt")
-    add_task(conn, "a", worktree=str(repo), base_sha=base)
-    decision = dispatch(
-        conn, make_spec(), limits=LIMITS, ttl_min=TTL, now=NOW, skip_claude=True
-    )
-    assert decision == Decision(state=TaskState.RESERVED)
-
-
-@pytest.mark.parametrize("lane", [Lane.C, Lane.D])
-def test_lanes_c_and_d_dispatch_when_claude_is_not_skipped(
-    conn: sqlite3.Connection, repo: Path, lane: Lane
-) -> None:
-    base = git(repo, "rev-parse", "HEAD")
-    commit(repo, "test.txt")
-    add_task(conn, "a", lane=lane, worktree=str(repo), base_sha=base)
-    decision = dispatch(
-        conn,
-        make_spec(lane=lane, model="sonnet"),
-        limits=LIMITS,
-        ttl_min=TTL,
-        now=NOW,
-        skip_claude=False,
-    )
-    assert decision == Decision(state=TaskState.RESERVED)
