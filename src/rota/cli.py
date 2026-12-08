@@ -40,7 +40,6 @@ from rota import (
     runtime_migration,
     scheduler,
     selfcheck,
-    selfcheck_codex,
     service,
     show,
     store,
@@ -209,10 +208,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("versions")
     selfcheck_parser = commands.add_parser("selfcheck")
     switch = selfcheck_parser.add_mutually_exclusive_group()
-    switch.add_argument(
-        "--apply", nargs="?", const="claude", choices=("claude", "codex")
-    )
-    switch.add_argument("--rollback", choices=("claude", "codex"))
+    switch.add_argument("--apply", nargs="?", const="claude", choices=("claude",))
+    switch.add_argument("--rollback", choices=("claude",))
     commands.add_parser("gc").add_argument("--dry-run", action="store_true")
     service_commands = commands.add_parser("service").add_subparsers(
         dest="service_command", required=True
@@ -334,13 +331,6 @@ def _check_agent(
         if settings.claude_path is None
         else selfcheck.check_current_claude(
             rota_home=rota_home, claude_path=settings.claude_path
-        )
-    )
-    currents["codex"] = (
-        selfcheck.CurrentCheck("error", "not_configured", None)
-        if settings.codex_path is None
-        else selfcheck_codex.check_current_codex(
-            rota_home=rota_home, codex_path=settings.codex_path
         )
     )
     unverified = {
@@ -1047,7 +1037,6 @@ def _execute(
                 rota_home=rota_home,
                 hub=hub,
                 claude_path=settings.claude_path,
-                codex_path=settings.codex_path,
                 tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
                 rota_version=importlib.metadata.version("rota"),
             )
@@ -1458,15 +1447,7 @@ def _command(
         now = datetime.now(UTC)
         switch_requested = args.apply is not None or args.rollback is not None
         if switch_requested:
-            if args.apply == "codex":
-                switch = selfcheck_codex.apply_codex(
-                    hub=hub, rota_home=rota_home, home=home, now=now
-                )
-            elif args.rollback == "codex":
-                switch = selfcheck_codex.rollback_codex(
-                    rota_home=rota_home, home=home, now=now
-                )
-            elif args.apply is not None:
+            if args.apply is not None:
                 switch = selfcheck.apply_claude(
                     hub=hub, rota_home=rota_home, home=home, now=now
                 )
@@ -1505,16 +1486,9 @@ def _command(
             report = selfcheck.run_claude(
                 hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
             )
-            codex_report = selfcheck_codex.run_codex(
-                hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
-            )
-            output = {
-                "ok": True,
-                "claude": report.to_json(),
-                "codex": codex_report.to_json(),
-            }
+            output = {"ok": True, "claude": report.to_json()}
             code = 0
-            if report.status == "error" or codex_report.status == "error":
+            if report.status == "error":
                 output.update(
                     ok=False,
                     error="selfcheck_error",
@@ -1795,6 +1769,7 @@ def main(argv: list[str] | None = None) -> int:
         "roadmap",
     }
     is_events = command == ["events"]
+    schema_version = 2 if command in (["events"], ["versions"]) else 1
     try:
         try:
             args = _parser().parse_args(argv)
@@ -1853,7 +1828,7 @@ def main(argv: list[str] | None = None) -> int:
         if is_contract_command:
             output = {
                 "ok": output["ok"],
-                "schema_version": 2 if is_events else 1,
+                "schema_version": schema_version,
                 **output,
             }
         print(
@@ -1885,7 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
             if is_contract_command:
                 output = {
                     "ok": output["ok"],
-                    "schema_version": 2 if is_events else 1,
+                    "schema_version": schema_version,
                     **output,
                 }
             print(

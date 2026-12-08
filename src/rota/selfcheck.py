@@ -377,7 +377,7 @@ def load_agents_state(path: Path) -> dict[str, object]:
             or not isinstance(data.get("agents"), dict)
         ):
             raise ValueError("Invalid state format")
-        for agent_name in ("claude", "codex"):
+        for agent_name in ("claude",):
             agent = data["agents"].get(agent_name, {})
             if not isinstance(agent, dict):
                 raise ValueError(f"Invalid {agent_name} state")

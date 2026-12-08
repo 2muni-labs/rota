@@ -7,13 +7,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
-from rota import latest, selfcheck, selfcheck_codex
+from rota import latest, selfcheck
 from rota.latest import LatestRecord
 
 VERSION_TIMEOUT_SEC: Final = 10
 SW_VERS: Final = "/usr/bin/sw_vers"
 GIT: Final = "/usr/bin/git"
-AGENTS: Final = ("claude", "codex")
+AGENTS: Final = ("claude",)
 TOOLS: Final = ("tmux", "macos")
 TAG_PATTERN: Final = r"v([0-9]+\.[0-9]+\.[0-9]+)"
 
@@ -60,9 +60,8 @@ def installed_version(
     words = result.stdout.split()
     if name == "claude":
         version = words[0] if words else ""
-    elif name in {"codex", "tmux"}:
-        prefix = "codex-cli" if name == "codex" else "tmux"
-        version = words[1] if len(words) == 2 and words[0] == prefix else ""
+    elif name == "tmux":
+        version = words[1] if len(words) == 2 and words[0] == "tmux" else ""
     elif name == "macos":
         version = result.stdout.strip()
     else:
@@ -97,9 +96,8 @@ def agent_report(
     warn: Sequence[str],
     state: Mapping[str, object] | None,
     record: LatestRecord | None,
-    default_model: str | None = None,
 ) -> dict[str, object]:
-    """Return one agent's object of schemas/cli/versions.v1.json."""
+    """Return one agent's object of schemas/cli/versions.v2.json."""
     state = state or {}
     current_entry = state.get("current")
     previous_entry = state.get("previous")
@@ -122,15 +120,7 @@ def agent_report(
             "warnings": list(candidate_entry["warnings"]),
         }
     models = None
-    if agent == "codex":
-        model = (
-            current_entry.get("model") if isinstance(current_entry, Mapping) else None
-        )
-        if isinstance(model, str) and model:
-            models = {"model": model, "source": "record"}
-        elif isinstance(default_model, str):
-            models = {"model": default_model, "source": "default"}
-    elif agent == "claude" and isinstance(current_entry, Mapping):
+    if agent == "claude" and isinstance(current_entry, Mapping):
         recorded_models = current_entry.get("models")
         if isinstance(recorded_models, dict):
             models = dict(recorded_models)
@@ -167,7 +157,6 @@ def build_report(
     rota_home: Path,
     hub: Path,
     claude_path: Path | None,
-    codex_path: Path | None,
     tmux_path: Path | None,
     rota_version: str,
     run: Run = selfcheck.run_command,
@@ -175,7 +164,6 @@ def build_report(
     """Return the agents, rota and tools objects of rota versions."""
     try:
         claude_pins = selfcheck.load_pins(hub).claude
-        codex_pins = selfcheck_codex.load_codex_pins(hub)
         baselines = load_tool_baselines(hub)
     except selfcheck.SelfcheckError as exc:
         raise VersionsError(str(exc)) from exc
@@ -186,13 +174,8 @@ def build_report(
     except selfcheck.SelfcheckError:
         states = {}
     record = latest.read_record(latest.latest_path(rota_home))
-    paths = {
-        "claude": claude_path,
-        "codex": codex_path,
-        "tmux": tmux_path,
-        "macos": None,
-    }
-    pins = {"claude": claude_pins, "codex": codex_pins}
+    paths = {"claude": claude_path, "tmux": tmux_path, "macos": None}
+    pins = {"claude": claude_pins}
     agents: dict[str, dict[str, object]] = {}
     for agent in AGENTS:
         agent_pins = pins[agent]
@@ -204,7 +187,6 @@ def build_report(
             warn=agent_pins.warn,
             state=states.get(agent),
             record=record,
-            default_model=codex_pins.default_model if agent == "codex" else None,
         )
     tools = {}
     for name in TOOLS:

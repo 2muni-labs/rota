@@ -53,7 +53,7 @@ def selfcheck_warnings(
     currents: Mapping[str, selfcheck.CurrentCheck], ready: str | None
 ) -> list[str]:
     warnings: list[str] = []
-    for agent, name in (("claude", "Claude Code"), ("codex", "Codex")):
+    for agent, name in (("claude", "Claude Code"),):
         current = currents.get(agent)
         if current is None:
             continue
@@ -67,11 +67,6 @@ def selfcheck_warnings(
                 f"{name}가 마지막 전환 기록과 다릅니다({current.reason}). "
                 "새 배분을 멈췄습니다."
             )
-            if agent == "codex" and current.reason == "path":
-                warnings.append(
-                    "~/.rota/config의 [agents] codex가 ~/.rota/bin/codex를 "
-                    "가리키는지 확인하세요."
-                )
         elif current.status == "error":
             warnings.append(
                 f"{name} 버전 기록을 확인하지 못했습니다({current.reason}). "

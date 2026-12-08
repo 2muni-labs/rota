@@ -23,7 +23,7 @@ LATEST_FORMAT: Final = 1
 CHECK_INTERVAL: Final = timedelta(hours=24)
 FETCH_TIMEOUT_SEC: Final = 10
 BODY_LIMIT: Final = 65536
-AGENTS: Final = ("claude", "codex")
+AGENTS: Final = ("claude",)
 VERSION_PATTERN: Final = r"[0-9]+(\.[0-9]+){1,3}"
 READ_CHUNK: Final = 8192
 
@@ -138,14 +138,10 @@ def parse_latest(agent: str, status: int, body: bytes) -> AgentLatest:
     if len(body) > BODY_LIMIT:
         return AgentLatest(None, "format")
     try:
-        if agent == "claude":
-            version = body.decode("ascii").strip()
-        elif agent == "codex":
-            data = json.loads(body)
-            version = data.get("version") if isinstance(data, dict) else None
-        else:
+        if agent != "claude":
             return AgentLatest(None, "format")
-        if isinstance(version, str) and re.fullmatch(VERSION_PATTERN, version):
+        version = body.decode("ascii").strip()
+        if re.fullmatch(VERSION_PATTERN, version):
             return AgentLatest(version, None)
     except Exception:
         pass
