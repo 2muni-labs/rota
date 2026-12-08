@@ -1,3 +1,4 @@
+import inspect
 import io
 import json
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import guard, hooks, store
+from rota import config, guard, hooks, store
 from rota.config import state_db_path
 from rota.hooks import (
     handle_notification,
@@ -22,7 +23,6 @@ from rota.hooks import (
 from rota.models import CheckLevel, Grade, Lane, Run, Task, TaskState
 
 NOW = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
-TOPIC = "abcdefghijklmnopqrstuvwxyz012345"
 
 
 @pytest.fixture(autouse=True)
@@ -678,17 +678,6 @@ def test_subagent_stop_fails_open_on_bad_json(
 # handle_notification
 
 
-class Transport:
-    def __init__(self, error: Exception | None = None) -> None:
-        self.calls: list[tuple[str, bytes, float]] = []
-        self.error = error
-
-    def __call__(self, url: str, body: bytes, timeout: float) -> None:
-        self.calls.append((url, body, timeout))
-        if self.error:
-            raise self.error
-
-
 def write_config(rota_home: Path, text: str, mode: int = 0o600) -> None:
     rota_home.mkdir(parents=True, exist_ok=True)
     path = rota_home / "config"
@@ -696,49 +685,32 @@ def write_config(rota_home: Path, text: str, mode: int = 0o600) -> None:
     path.chmod(mode)
 
 
-NTFY = f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n'
-
-
 def permission(message: str = "Claude needs your permission to use Bash") -> str:
     return json.dumps({"notification_type": "permission_prompt", "message": message})
 
 
-def test_permission_prompt_sends_input_wait(
-    rota_home: Path, environ: dict[str, str]
+def test_the_notification_hook_takes_no_transport() -> None:
+    # ADR 0051: the hook records the wait and sends nothing.
+    assert "transport" not in inspect.signature(handle_notification).parameters
+
+
+def test_a_permission_prompt_neither_sends_nor_reads_the_config(
+    rota_home: Path, environ: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write_config(rota_home, NTFY)
-    transport = Transport()
-    assert (
-        handle_notification(
-            permission("run rm -rf secret-path"), environ, now=NOW, transport=transport
-        )
-        == ""
-    )
-    assert len(transport.calls) == 1
-    url, body, _ = transport.calls[0]
-    assert url.endswith(TOPIC)
-    text = body.decode()
-    assert "input_wait" in text
-    assert "rota" in text
-    assert "main" in text
-    assert "rm -rf" not in text
-    assert "secret-path" not in text
+    write_config(rota_home, "not = [valid")
 
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("sent or read the config")
 
-def test_a_repeat_is_suppressed(rota_home: Path, environ: dict[str, str]) -> None:
-    write_config(rota_home, NTFY)
-    transport = Transport()
-    handle_notification(permission(), environ, now=NOW, transport=transport)
-    handle_notification(
-        permission(), environ, now=NOW + timedelta(minutes=5), transport=transport
-    )
-    assert len(transport.calls) == 1
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(config, "load_config", refuse)
+    assert handle_notification(permission(), environ, now=NOW) == ""
+    assert not (rota_home / "hooks.log").exists()
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        {"notification_type": "idle_prompt"},
         {"notification_type": "auth_success"},
         {"notification_type": "elicitation_dialog"},
         {"message": "Claude needs your permission"},
@@ -747,77 +719,20 @@ def test_a_repeat_is_suppressed(rota_home: Path, environ: dict[str, str]) -> Non
 def test_other_notifications_are_ignored(
     rota_home: Path, environ: dict[str, str], payload: dict[str, str]
 ) -> None:
-    write_config(rota_home, NTFY)
-    transport = Transport()
-    handle_notification(json.dumps(payload), environ, now=NOW, transport=transport)
-    assert transport.calls == []
+    assert handle_notification(json.dumps(payload), environ, now=NOW) == ""
     assert not (rota_home / "hooks.log").exists()
 
 
-def test_ignored_notifications_do_not_read_the_config(
+def test_a_notification_without_a_target_records_nothing(
     rota_home: Path, environ: dict[str, str]
 ) -> None:
-    write_config(rota_home, "not = [valid")
-    transport = Transport()
-    handle_notification(
-        '{"notification_type": "idle_prompt"}', environ, now=NOW, transport=transport
-    )
-    assert not (rota_home / "hooks.log").exists()
-
-
-def test_no_target_sends_nothing(rota_home: Path, environ: dict[str, str]) -> None:
-    write_config(rota_home, NTFY)
     del environ["ROTA_TARGET"]
-    transport = Transport()
-    handle_notification(permission(), environ, now=NOW, transport=transport)
-    assert transport.calls == []
-
-
-def test_disabled_notifications_send_nothing(
-    rota_home: Path, environ: dict[str, str]
-) -> None:
-    write_config(rota_home, '[notify]\nmethod = "none"\n')
-    transport = Transport()
-    handle_notification(permission(), environ, now=NOW, transport=transport)
-    assert transport.calls == []
+    assert handle_notification(permission(), environ, now=NOW) == ""
     assert not (rota_home / "hooks.log").exists()
-
-
-def test_a_failed_send_is_logged(rota_home: Path, environ: dict[str, str]) -> None:
-    write_config(rota_home, NTFY)
-    transport = Transport(OSError("down"))
-    assert (
-        handle_notification(permission(), environ, now=NOW, transport=transport) == ""
-    )
-    assert (rota_home / "hooks.log").read_text() == (
-        f"{NOW.isoformat()} notification failed\n"
-    )
-
-
-def test_open_permissions_are_logged(rota_home: Path, environ: dict[str, str]) -> None:
-    write_config(rota_home, NTFY, mode=0o644)
-    transport = Transport()
-    handle_notification(permission(), environ, now=NOW, transport=transport)
-    assert transport.calls == []
-    assert (rota_home / "hooks.log").read_text() == (
-        f"{NOW.isoformat()} notification refused_permissions\n"
-    )
-
-
-def test_a_broken_config_fails_open(rota_home: Path, environ: dict[str, str]) -> None:
-    write_config(rota_home, "not = [valid")
-    transport = Transport()
-    assert (
-        handle_notification(permission(), environ, now=NOW, transport=transport) == ""
-    )
-    assert transport.calls == []
-    log = (rota_home / "hooks.log").read_text()
-    assert log.startswith(f"{NOW.isoformat()} notification ")
-    assert TOPIC not in log
 
 
 def test_bad_json_fails_open(rota_home: Path, environ: dict[str, str]) -> None:
-    assert handle_notification("[", environ, now=NOW, transport=Transport()) == ""
+    assert handle_notification("[", environ, now=NOW) == ""
     assert (
         (rota_home / "hooks.log")
         .read_text()
@@ -954,7 +869,6 @@ def test_a_second_start_in_the_same_wait_records_nothing(
         json.dumps({"session_id": SESSION, "notification_type": "idle_prompt"}),
         environ,
         now=NOW + timedelta(seconds=6),
-        transport=Transport(),
     )
     assert wait_rows(conn) == [start_row("permission_request")]
 
@@ -1119,28 +1033,13 @@ def notification(kind: str, session_id: str = SESSION) -> str:
     )
 
 
-def test_a_permission_prompt_sends_ntfy_and_starts_a_wait(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    write_config(rota_home, NTFY)
-    transport = Transport()
-    hooks.handle_notification(
-        notification("permission_prompt"), environ, now=NOW, transport=transport
-    )
-    assert len(transport.calls) == 1
-    assert wait_rows(conn) == [start_row("permission_prompt")]
-
-
-def test_an_idle_prompt_starts_a_wait_without_ntfy_or_config(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
+@pytest.mark.parametrize("kind", ["permission_prompt", "idle_prompt"])
+def test_a_prompt_starts_a_wait_without_the_config(
+    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection, kind: str
 ) -> None:
     write_config(rota_home, "not = [valid")
-    transport = Transport()
-    hooks.handle_notification(
-        notification("idle_prompt"), environ, now=NOW, transport=transport
-    )
-    assert transport.calls == []
-    assert wait_rows(conn) == [start_row("idle_prompt")]
+    hooks.handle_notification(notification(kind), environ, now=NOW)
+    assert wait_rows(conn) == [start_row(kind)]
     assert not (rota_home / "hooks.log").exists()
 
 
@@ -1148,55 +1047,24 @@ def test_an_idle_prompt_starts_a_wait_without_ntfy_or_config(
 def test_other_notifications_record_no_wait(
     environ: dict[str, str], conn: sqlite3.Connection, kind: str
 ) -> None:
-    hooks.handle_notification(
-        notification(kind), environ, now=NOW, transport=Transport()
-    )
+    hooks.handle_notification(notification(kind), environ, now=NOW)
     assert wait_rows(conn) == []
 
 
-def test_a_failed_send_still_starts_the_wait(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    write_config(rota_home, NTFY)
-    hooks.handle_notification(
-        notification("permission_prompt"),
-        environ,
-        now=NOW,
-        transport=Transport(OSError("down")),
-    )
-    assert wait_rows(conn) == [start_row("permission_prompt")]
-    assert (rota_home / "hooks.log").read_text() == (
-        f"{NOW.isoformat()} notification failed\n"
-    )
-
-
-def test_a_broken_config_still_starts_the_wait(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    write_config(rota_home, "not = [valid")
-    hooks.handle_notification(
-        notification("permission_prompt"), environ, now=NOW, transport=Transport()
-    )
-    assert wait_rows(conn) == [start_row("permission_prompt")]
-
-
-def test_a_failed_wait_still_sends_ntfy_and_logs(
+def test_a_failed_wait_is_logged(
     rota_home: Path,
     environ: dict[str, str],
     conn: sqlite3.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    write_config(rota_home, NTFY)
-
     def broken(*args: object, **kwargs: object) -> int:
         raise sqlite3.OperationalError("locked")
 
     monkeypatch.setattr(store, "record_wait", broken)
-    transport = Transport()
-    hooks.handle_notification(
-        notification("permission_prompt"), environ, now=NOW, transport=transport
+    assert (
+        hooks.handle_notification(notification("permission_prompt"), environ, now=NOW)
+        == ""
     )
-    assert len(transport.calls) == 1
     assert (rota_home / "hooks.log").read_text() == (
         f"{NOW.isoformat()} notification wait OperationalError\n"
     )

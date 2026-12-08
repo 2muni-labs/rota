@@ -681,7 +681,7 @@ def test_cli_all_runs_every_target_by_name(
         FulltestOutcome.ERROR,
     ],
 )
-def test_cli_notifies_and_exits_20_on_a_result_that_did_not_pass(
+def test_cli_exits_20_without_sending_on_a_result_that_did_not_pass(
     rota: Call,
     env: Path,
     fake_run: FakeRun,
@@ -700,23 +700,7 @@ def test_cli_notifies_and_exits_20_on_a_result_that_did_not_pass(
             plain(report_for(BETA, outcome)),
         ],
     }
-    [(event, kwargs)] = fake_send.calls
-    assert event == "fulltest_failed"
-    assert kwargs["target"] == BETA
-    assert kwargs["rota_home"] == env
-    assert kwargs.get("task_id", "") == ""
-
-
-def test_cli_a_failed_notification_changes_nothing(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
-) -> None:
-    fake_run.outcomes[ALPHA] = FulltestOutcome.FAILED
-    fake_send.error = RuntimeError("network")
-    code, data = rota("fulltest", "--all")
-    assert code == 20
-    assert data["error"] == "fulltest_failed"
-    assert [r["outcome"] for r in data["results"]] == ["failed", "passed"]  # type: ignore[index]
-    assert len(fake_run.calls) == 2
+    assert fake_send.calls == []
 
 
 def test_cli_all_isolates_an_unexpected_error_per_target(
@@ -735,14 +719,11 @@ def test_cli_all_isolates_an_unexpected_error_per_target(
         ],
     }
     assert [c["target"].name for c in fake_run.calls] == [ALPHA, BETA]  # type: ignore[attr-defined]
-    [(event, kwargs)] = fake_send.calls
-    assert event == "fulltest_failed"
-    assert kwargs["target"] == ALPHA
-    assert kwargs["rota_home"] == env
+    assert fake_send.calls == []
     assert "private" not in json.dumps(data)
 
 
-def test_cli_all_notifies_every_target_that_raised(
+def test_cli_all_reports_every_target_that_raised(
     rota: Call, fake_run: FakeRun, fake_send: FakeSend
 ) -> None:
     fake_run.errors[ALPHA] = ValueError("x")
@@ -753,7 +734,7 @@ def test_cli_all_notifies_every_target_that_raised(
         {"target": ALPHA, "outcome": "error", "detail": "ValueError"},
         {"target": BETA, "outcome": "error", "detail": "RuntimeError"},
     ]
-    assert [kwargs["target"] for _, kwargs in fake_send.calls] == [ALPHA, BETA]
+    assert fake_send.calls == []
 
 
 def test_cli_one_target_still_raises_an_unexpected_error(

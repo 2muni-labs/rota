@@ -3,8 +3,10 @@
 The session checks themselves are in test_selfcheck_sessions.py.
 """
 
+import dataclasses
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import stat
@@ -18,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import notify, selfcheck
+from rota import selfcheck
 from rota.config import Config
 from rota.selfcheck import CheckResult, ClaudeReport, SelfcheckError
 from selfcheck_support import (
@@ -810,7 +812,6 @@ def test_the_report_json_names_every_field() -> None:
         checks=(CheckResult("FL-M3", "pass", ""), CheckResult("x", "fail", "a:b")),
         warnings=("w",),
         reused=False,
-        notified="sent",
     )
     assert report.to_json() == {
         "status": "ready",
@@ -824,23 +825,12 @@ def test_the_report_json_names_every_field() -> None:
         ],
         "warnings": ["w"],
         "reused": False,
-        "notified": "sent",
         "models": None,
     }
     json.dumps(report.to_json())
 
 
 # run_claude
-
-
-@dataclass
-class Sent:
-    calls: list[tuple[str, dict[str, object]]] = field(default_factory=list)
-    outcome: notify.Outcome = notify.Outcome.SENT
-
-    def __call__(self, event: str, **kwargs: object) -> notify.Outcome:
-        self.calls.append((event, kwargs))
-        return self.outcome
 
 
 @dataclass
@@ -852,7 +842,6 @@ class World:
     release: Release = field(default_factory=Release)
     commands: Commands = field(default_factory=Commands)
     claude: FakeClaude = field(default_factory=FakeClaude)
-    sent: Sent = field(default_factory=Sent)
     settings: Config = field(default_factory=Config)
     now: datetime = NOW
 
@@ -888,7 +877,6 @@ class World:
             download=self.release.download,
             command=self.commands,
             session=self.claude,
-            send=self.sent,
             machine=MACHINE,
             environ=self.environ(),
             python=sys.executable,
@@ -994,7 +982,6 @@ def test_bootstrap_records_the_verified_current_binary(world: World) -> None:
         },
     }
     assert world.claude.keys() == ["alias-haiku", "alias-sonnet", "alias-opus"]
-    assert world.sent.calls == []
     assert [argv[0] for argv, _ in world.commands.calls] == [
         "/usr/bin/codesign",
         str(path.resolve()),
@@ -1016,7 +1003,6 @@ def bootstrap_failure(world: World, reason: str) -> None:
     assert (report.status, report.reason) == ("unverified", reason)
     assert report.current is None
     assert not world.state_path.exists()
-    assert world.sent.calls == []
     assert world.claude.calls == []
     assert world.release.downloads == []
 
@@ -1124,7 +1110,6 @@ def test_the_measured_releases_give_2_1_326_as_a_ready_candidate(
     assert results(report) == ALL_PASS
     assert report.warnings == tuple(warn_list(world))
     assert report.reused is False
-    assert report.notified == "sent"
 
     assert world.release.manifest_fetches() == [
         "2.1.329",
@@ -1155,19 +1140,6 @@ def test_the_measured_releases_give_2_1_326_as_a_ready_candidate(
     }
     assert world.claude_state()["current"]["version"] == "2.1.319"  # type: ignore[index]
     assert world.claude_state()["previous"] is None
-
-    assert world.sent.calls == [
-        (
-            "selfcheck_ready",
-            {
-                "settings": world.settings,
-                "rota_home": world.rota_home,
-                "home": world.home,
-                "now": NOW,
-                "target": "claude@2.1.326",
-            },
-        )
-    ]
 
 
 def test_the_sessions_run_the_candidate_with_a_clean_environment(
@@ -1270,7 +1242,6 @@ def test_only_young_versions_leave_the_state_unchanged(world: World) -> None:
         "2.1.321",
         "2.1.320",
     ]
-    assert world.sent.calls == []
     assert world.release.downloads == []
 
 
@@ -1297,7 +1268,6 @@ def test_an_unreadable_latest_is_unknown(world: World, body: bytes) -> None:
     report = world.run()
     assert (report.status, report.reason) == ("unknown", "latest")
     assert world.state_path.read_bytes() == before
-    assert world.sent.calls == []
 
 
 def test_a_latest_fetch_error_is_unknown(world: World) -> None:
@@ -1371,8 +1341,6 @@ def test_a_bad_signature_while_probing_fails_that_version(world: World) -> None:
     assert candidate["status"] == "failed"  # type: ignore[index]
     assert candidate["sha256"] is None  # type: ignore[index]
     assert candidate["path"] is None  # type: ignore[index]
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
-    assert world.sent.calls[0][1]["target"] == "claude@2.1.328"
 
 
 def test_a_manifest_with_bad_content_while_probing_fails_that_version(
@@ -1392,7 +1360,7 @@ def test_a_manifest_with_bad_content_while_probing_fails_that_version(
 # reuse
 
 
-def test_a_ready_candidate_is_reused_without_checks_or_notification(
+def test_a_ready_candidate_is_reused_without_checks(
     world: World,
 ) -> None:
     world.release.publish_measured()
@@ -1410,10 +1378,8 @@ def test_a_ready_candidate_is_reused_without_checks_or_notification(
     )
     assert second.checks == first.checks
     assert second.warnings == first.warnings
-    assert second.notified is None
     assert len(world.claude.calls) == sessions
     assert len(world.release.downloads) == downloads
-    assert len(world.sent.calls) == 1
     assert world.state_path.read_bytes() == state
 
 
@@ -1430,7 +1396,6 @@ def test_a_ready_candidate_is_checked_again_after_the_pins_change(
     assert report.reused is False
     assert len(world.claude.calls) == 2 * sessions
     assert world.claude_state()["candidate"]["pins_sha256"] == pins_sha(world)  # type: ignore[index]
-    assert len(world.sent.calls) == 2
 
 
 def test_a_ready_candidate_whose_binary_changed_is_checked_again(
@@ -1487,7 +1452,6 @@ def test_a_blocking_id_without_a_check_is_not_automated(tmp_path: Path) -> None:
     assert candidate["status"] == "not_automated"  # type: ignore[index]
     assert candidate["sha256"] is None  # type: ignore[index]
     assert candidate["path"] is None  # type: ignore[index]
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
 
 
 # provenance and install failures
@@ -1503,8 +1467,6 @@ def failed_candidate(world: World, detail: str) -> ClaudeReport:
         ("injection", "skipped", ""),
     ]
     assert world.claude.calls == []
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
-    assert report.notified == "sent"
     candidate = world.claude_state()["candidate"]
     assert candidate["sha256"] is None  # type: ignore[index]
     assert candidate["path"] is None  # type: ignore[index]
@@ -1657,7 +1619,6 @@ def test_a_failed_session_check_stops_the_later_checks(world: World) -> None:
     assert candidate["status"] == "failed"  # type: ignore[index]
     assert candidate["sha256"] is None  # type: ignore[index]
     assert candidate["path"] is None  # type: ignore[index]
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
 
 
 def test_a_failed_injection_check_reports_the_case(world: World) -> None:
@@ -1686,7 +1647,6 @@ def test_a_link_changed_by_a_session_is_restored_and_fails(world: World) -> None
     assert os.readlink(world.link) == original
     assert (world.versions / "2.1.319").exists()
     assert world.claude_state()["candidate"]["status"] == "failed"  # type: ignore[index]
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
 
 
 def test_a_link_created_by_a_session_is_removed(world: World) -> None:
@@ -1787,7 +1747,6 @@ def test_a_malformed_state_file_is_an_error_and_is_left_alone(world: World) -> N
     assert (report.status, report.reason) == ("error", "state")
     assert world.state_path.read_text(encoding="utf-8") == "{broken"
     assert world.release.fetches == []
-    assert world.sent.calls == []
 
 
 def test_invalid_pins_are_an_error(world: World) -> None:
@@ -1823,7 +1782,6 @@ def test_an_unknown_machine_is_an_error(world: World) -> None:
         download=world.release.download,
         command=world.commands,
         session=world.claude,
-        send=world.sent,
         machine="sparc",
         environ=world.environ(),
         python=sys.executable,
@@ -1831,7 +1789,7 @@ def test_an_unknown_machine_is_an_error(world: World) -> None:
     assert (report.status, report.reason) == ("error", "platform")
 
 
-def test_a_failed_state_write_is_an_error_without_a_notification(
+def test_a_failed_state_write_is_an_error(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.release.publish_measured()
@@ -1843,14 +1801,6 @@ def test_a_failed_state_write_is_an_error_without_a_notification(
     monkeypatch.setattr(selfcheck, "save_agents_state", fail)
     report = world.run()
     assert (report.status, report.reason) == ("error", "state_write")
-    assert world.sent.calls == []
-
-
-def test_the_notification_outcome_is_reported(world: World) -> None:
-    world.release.publish_measured()
-    world.record_current()
-    world.sent.outcome = notify.Outcome.DISABLED
-    assert world.run().notified == "disabled"
 
 
 def test_a_held_lock_makes_the_run_busy(world: World) -> None:
@@ -1920,39 +1870,7 @@ def test_a_failing_git_init_fails_the_candidate(
     assert not (world.versions / "2.1.326").exists()
     candidate = world.claude_state()["candidate"]
     assert candidate["status"] == "failed"  # type: ignore[index]
-    assert [event for event, _ in world.sent.calls] == ["selfcheck_failed"]
     nothing_left(world, temp_root)
-    lock_is_free(world)
-
-
-def test_a_raising_send_keeps_the_result(world: World) -> None:
-    world.release.publish_measured()
-    world.record_current()
-
-    def boom(event: str, **kwargs: object) -> notify.Outcome:
-        raise RuntimeError("ntfy exploded")
-
-    report = selfcheck.run_claude(
-        hub=world.hub,
-        rota_home=world.rota_home,
-        home=world.home,
-        settings=world.settings,
-        now=NOW,
-        fetch=world.release.fetch,
-        download=world.release.download,
-        command=world.commands,
-        session=world.claude,
-        send=boom,
-        machine=MACHINE,
-        environ=world.environ(),
-        python=sys.executable,
-    )
-    assert (report.status, report.candidate, report.notified) == (
-        "ready",
-        "2.1.326",
-        "failed",
-    )
-    assert world.claude_state()["candidate"]["status"] == "ready"  # type: ignore[index]
     lock_is_free(world)
 
 
@@ -1971,8 +1889,6 @@ def test_an_unexpected_error_is_an_internal_error(
         world.commands.raises["codesign:2.1.326"] = RuntimeError("x")
     report = world.run()
     assert (report.status, report.reason) == ("error", "internal")
-    assert report.notified is None
-    assert world.sent.calls == []
     assert world.state_path.read_bytes() == before
     assert world.claude.calls == []
     nothing_left(world, temp_root)
@@ -2095,3 +2011,10 @@ def test_a_regular_file_created_where_no_link_was_is_kept(world: World) -> None:
     report = world.run()
     assert (report.status, report.reason) == ("failed", "link_changed")
     assert world.link.read_bytes() == b"created"
+
+
+def test_the_report_has_no_notified_field() -> None:
+    # ADR 0051: a candidate result stays in agents.json only.
+    names = {item.name for item in dataclasses.fields(ClaudeReport)}
+    assert "notified" not in names
+    assert "send" not in inspect.signature(selfcheck.run_claude).parameters
