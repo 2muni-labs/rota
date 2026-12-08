@@ -1,6 +1,6 @@
-import fcntl
 import functools
 import importlib.metadata
+import importlib.util
 import io
 import json
 import os
@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from rota import (
+    cli,
     config,
     credentials,
     doctor,
@@ -32,6 +33,7 @@ from rota import (
     notify,
     prflow,
     render,
+    review,
     sandbox,
     scheduler,
     service,
@@ -478,6 +480,8 @@ def test_help_exits_zero() -> None:
         ("review", TASK, "--by", "codex", "extra"),
         ("review", TASK, "--by", "codex"),
         ("review", "save", TASK, "--by", "codex"),
+        ("explore", "q1.md"),
+        ("explore",),
     ],
 )
 def test_bad_arguments_are_a_usage_error(rota: Call, args: tuple[str, ...]) -> None:
@@ -6597,312 +6601,6 @@ def test_commands_outside_the_contract_stay_unversioned(
     assert "schema_version" not in data
 
 
-# rota explore (technical design 4.16, ADR 0029)
-
-
-EXPLORE_ID = "q1"
-
-
-def explore_question(env: Env, eid: str = EXPLORE_ID) -> Path:
-    path = env.paths.root / "explore" / f"{eid}.md"
-    write(path, "app.py에는 무엇이 있나?\n")
-    return path
-
-
-def explore_answer(env: Env, monkeypatch: pytest.MonkeyPatch, value: object) -> None:
-    path = env.drafts / "answer.json"
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    write(path, text)
-    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "explore_answer")
-    monkeypatch.setenv("ROTA_FAKE_ANSWER_FILE", str(path))
-
-
-def valid_explore_answer(eid: str = EXPLORE_ID) -> dict[str, object]:
-    return {
-        "explore_id": eid,
-        "claims": [
-            {
-                "statement": "app.py의 첫 줄은 base다.",
-                "path": "src/app.py",
-                "line": 1,
-                "method": "read",
-            }
-        ],
-        "unresolved": [],
-    }
-
-
-def explore_files(env: Env, n: int = 1) -> dict[str, str]:
-    return {
-        "answer_path": str(env.paths.root / "explore" / f"{EXPLORE_ID}.json"),
-        "log_path": str(env.paths.logs / "explore" / f"{EXPLORE_ID}.{n}.log"),
-    }
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_saves_a_checked_answer(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    question = explore_question(env)
-    explore_answer(env, monkeypatch, valid_explore_answer())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(question))
-    assert code == 0, data
-    assert data == {
-        "ok": True,
-        "explore_id": EXPLORE_ID,
-        "form": "answer",
-        "outcome": "saved",
-        "exit_code": 0,
-        **explore_files(env),
-        "claims": 1,
-        "unresolved": 0,
-        "proxy_denials": 0,
-    }
-    saved = json.loads(Path(data["answer_path"]).read_text(encoding="utf-8"))
-    assert saved == valid_explore_answer()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_changes_no_task_state(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def status() -> tuple[int, dict[str, object]]:
-        # elapsed_sec follows the wall clock and can move by a second between
-        # the two calls on a slow machine; the task state is what must not move.
-        code, data = rota("status")
-        for task in data["tasks"]:
-            task.pop("elapsed_sec")
-        return code, data
-
-    insert(env, state=TaskState.PREPARED)
-    before = status()
-    explore_question(env)
-    explore_answer(env, monkeypatch, valid_explore_answer())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)))
-    assert code == 0, data
-    assert status() == before
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_reads_a_worktree_given_with_dir(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    worktree = env.paths.worktrees / "feat-x"
-    write(worktree / "only.py", "x = 1\n")
-    value = valid_explore_answer()
-    value["claims"][0]["path"] = "only.py"
-    explore_answer(env, monkeypatch, value)
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)), "--dir", str(worktree))
-    assert code == 0, data
-    assert data["outcome"] == "saved"
-
-
-@pytest.mark.usefixtures("target")
-@pytest.mark.parametrize(
-    ("scenario", "outcome", "code"),
-    [
-        ("review_no_output", "failed", 20),
-        ("review_fail", "failed", 20),
-        ("review_usage_limit", "quota", 40),
-    ],
-)
-def test_explore_reports_runs_that_saved_nothing(
-    rota: Call,
-    env: Env,
-    monkeypatch: pytest.MonkeyPatch,
-    scenario: str,
-    outcome: str,
-    code: int,
-) -> None:
-    monkeypatch.setenv("ROTA_FAKE_SCENARIO", scenario)
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    result = rota("explore", str(explore_question(env)))
-    assert result[0] == code, result
-    data = result[1]
-    assert (data["ok"], data["outcome"]) == (False, outcome)
-    assert (data["claims"], data["unresolved"]) == (0, 0)
-    assert not Path(data["answer_path"]).exists()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_reports_an_invalid_answer(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    explore_answer(env, monkeypatch, valid_explore_answer("q2"))
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)))
-    assert code == 20, data
-    assert data == {
-        "ok": False,
-        "explore_id": EXPLORE_ID,
-        "form": "answer",
-        "outcome": "invalid",
-        "exit_code": 0,
-        **explore_files(env),
-        "claims": 0,
-        "unresolved": 0,
-        "proxy_denials": 0,
-    }
-
-
-def valid_task_draft(eid: str = EXPLORE_ID) -> dict[str, object]:
-    return {
-        "explore_id": eid,
-        "form": "task",
-        "draft": {
-            "purpose": "app.py를 고친다.",
-            "grade": {"value": "L2", "reason": "한 모듈만 바꾼다."},
-            "modify": ["src/app.py"],
-            "read": ["src/**"],
-            "interfaces": [],
-            "done": ["테스트가 통과한다."],
-            "verify": ".venv/bin/python -m pytest",
-            "depends_on": [],
-        },
-        "claims": valid_explore_answer(eid)["claims"],
-        "unresolved": [],
-    }
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_saves_a_task_draft_with_form_task(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    explore_answer(env, monkeypatch, valid_task_draft())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)), "--form", "task")
-    assert code == 0, data
-    assert data == {
-        "ok": True,
-        "explore_id": EXPLORE_ID,
-        "form": "task",
-        "outcome": "saved",
-        "exit_code": 0,
-        **explore_files(env),
-        "claims": 1,
-        "unresolved": 0,
-        "proxy_denials": 0,
-    }
-    saved = json.loads(Path(data["answer_path"]).read_text(encoding="utf-8"))
-    assert saved == valid_task_draft()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_with_form_investigate_refuses_a_task_draft(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    explore_answer(env, monkeypatch, valid_task_draft())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)), "--form", "investigate")
-    assert code == 20, data
-    assert (data["ok"], data["form"], data["outcome"]) == (
-        False,
-        "investigate",
-        "invalid",
-    )
-    assert not Path(data["answer_path"]).exists()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_without_form_refuses_a_task_draft(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    explore_answer(env, monkeypatch, valid_task_draft())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    code, data = rota("explore", str(explore_question(env)))
-    assert code == 20, data
-    assert (data["form"], data["outcome"]) == ("answer", "invalid")
-
-
-@pytest.mark.usefixtures("target")
-@pytest.mark.parametrize("form", ["draft", "TASK", ""])
-def test_explore_refuses_an_unknown_form(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch, form: str
-) -> None:
-    explore_answer(env, monkeypatch, valid_task_draft())
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    result = rota("explore", str(explore_question(env)), "--form", form)
-    assert_error(result, USAGE, "usage")
-    assert not (env.paths.logs / "explore").exists()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_is_busy_at_the_a_lane_limit(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = env.paths.root / "explore"
-    root.mkdir(parents=True, exist_ok=True)
-    handles = []
-    try:
-        for name in ("a", "b"):
-            handle = (root / f"{name}.lock").open("a+")
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            handles.append(handle)
-        explore_answer(env, monkeypatch, valid_explore_answer())
-        monkeypatch.setenv("ROTA_TARGET", TARGET)
-        code, data = rota("explore", str(explore_question(env)))
-    finally:
-        for handle in handles:
-            handle.close()
-    assert code == 30, data
-    assert data == {
-        "ok": False,
-        "explore_id": EXPLORE_ID,
-        "form": "answer",
-        "outcome": "busy",
-        "exit_code": None,
-        "answer_path": explore_files(env)["answer_path"],
-        "log_path": None,
-        "claims": 0,
-        "unresolved": 0,
-        "proxy_denials": 0,
-    }
-    assert not (env.paths.logs / "explore").exists()
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_refuses_a_bad_question_or_dir(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    bad = env.paths.root / "explore" / "Bad.md"
-    write(bad, "질문\n")
-    assert_error(rota("explore", str(bad)), USAGE, "refused")
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
-    assert_error(
-        rota("explore", str(explore_question(env)), "--dir", str(outside)),
-        USAGE,
-        "refused",
-    )
-    assert not (env.paths.logs / "explore").exists()
-
-
-def test_explore_needs_rota_target(rota: Call, env: Env) -> None:
-    assert_error(rota("explore", str(explore_question(env))), USAGE, "usage")
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_refuses_an_unregistered_target(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("ROTA_TARGET", "unknown")
-    assert_error(rota("explore", str(explore_question(env))), USAGE, "refused")
-
-
-@pytest.mark.parametrize(
-    "args",
-    [("explore",), ("explore", "a.md", "b.md"), ("explore", "a.md", "--dir")],
-)
-def test_explore_bad_arguments_are_a_usage_error(
-    rota: Call, args: tuple[str, ...]
-) -> None:
-    assert_error(rota(*args), USAGE, "usage")
-
-
 # rota roadmap (m-p5-roadmap, schemas/cli/roadmap.v1.json)
 
 ROADMAP = """schema_version = 1
@@ -7300,6 +6998,13 @@ def test_prepare_of_lane_b_needs_no_codex_record(rota: Call, env: Env) -> None:
     assert "Lane B is not supported" in str(result[1]["message"])
 
 
+def test_explore_and_the_codex_review_effort_are_gone() -> None:
+    """ADR 0052: rota explore ran Codex; it is removed with its module."""
+    assert importlib.util.find_spec("rota.explore") is None
+    assert not hasattr(review, "REVIEW_EFFORT")
+    assert not hasattr(cli, "_codex_model")
+
+
 @pytest.mark.usefixtures("target")
 def test_a_lane_d_claude_spec_is_prepared(rota: Call, env: Env) -> None:
     code, data = rota("prepare", str(draft(env, spec_text(lane="D"))))
@@ -7314,32 +7019,6 @@ def test_a_claude_spec_is_not_compared_with_the_codex_record(
     record_codex_model(env, "gpt-6.2-sol")
     code, data = rota("prepare", str(draft(env, spec_text(lane="C"))))
     assert code == 0, data
-
-
-@pytest.mark.usefixtures("target")
-def test_explore_runs_codex_with_the_recorded_model(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    record_codex_model(env, "gpt-6.2-sol")
-    question = explore_question(env)
-    args_file = env.home / "explore-args.json"
-    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_args")
-    monkeypatch.setenv("ROTA_FAKE_ARGS_FILE", str(args_file))
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    rota("explore", str(question))
-    argv = json.loads(args_file.read_text(encoding="utf-8"))["argv"]
-    assert argv[argv.index("-m") + 1] == "gpt-6.2-sol"
-    assert "model_reasoning_effort=medium" in argv
-
-
-@pytest.mark.usefixtures("target")
-def test_an_unreadable_record_refuses_explore(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write(env.rota_home / "agents.json", "{not json")
-    question = explore_question(env)
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    assert_error(rota("explore", str(question)), USAGE, "refused")
 
 
 def test_versions_reports_the_models_of_the_records(
