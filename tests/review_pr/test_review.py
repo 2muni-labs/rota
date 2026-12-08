@@ -1,3 +1,4 @@
+import inspect
 import json
 import sqlite3
 from pathlib import Path
@@ -347,6 +348,32 @@ def test_pass_moves_to_ready_and_stores_the_review(
     assert state_of(conn) is TaskState.READY
     saved = results.load_review(paths.review_path(TASK), TASK)
     assert saved.verdict is Verdict.PASS
+
+
+def test_save_refuses_a_codex_review(
+    conn: sqlite3.Connection, paths: TargetPaths
+) -> None:
+    """ADR 0052: only rota-reviewer reviews; a codex-review file is refused."""
+    add_task(conn)
+    text = review_text().replace('"claude-reviewer"', '"codex-review"')
+    with pytest.raises(ReviewFlowError, match="Unexpected reviewer"):
+        save(conn, paths, text)
+    assert state_of(conn) is TaskState.REVIEWING
+    assert not paths.review_path(TASK).exists()
+
+
+def test_a_saved_review_of_a_lane_b_task_is_not_same_provider(
+    conn: sqlite3.Connection, paths: TargetPaths
+) -> None:
+    """add_task registers lane B; a Claude review of it is never same_provider."""
+    add_task(conn)
+    save(conn, paths, review_text())
+    data = json.loads(paths.review_path(TASK).read_text(encoding="utf-8"))
+    assert data.get("same_provider", False) is False
+
+
+def test_save_review_takes_no_expected_reviewer() -> None:
+    assert "expected_reviewer" not in inspect.signature(save_review).parameters
 
 
 def test_block_moves_to_judging_and_stores_the_review(

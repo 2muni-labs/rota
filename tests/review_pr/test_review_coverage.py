@@ -10,20 +10,16 @@ import pytest
 
 from rota import gitops, results, review, store
 from rota.config import Target, TargetPaths
-from rota.models import Coverage, Review, Reviewer, TaskState, Verdict
+from rota.models import Coverage, Lane, Review, Reviewer, TaskState, Verdict
 from rota.review import (
     ReviewFlowError,
-    ReviewOutcome,
-    ReviewRun,
     changed_safety_files,
     missing_coverage,
-    review_prompt,
-    run_codex_review,
     save_review,
 )
-from test_review_codex import reviewing_task
 from test_runner import (  # noqa: F401 - fixtures used by name
     TASK,
+    add_task,
     conn,
     git,
     home,
@@ -38,6 +34,33 @@ from test_runner import (  # noqa: F401 - fixtures used by name
 )
 
 MAIN_REF = "origin/main"
+
+
+def reviewing_task(
+    conn: sqlite3.Connection,
+    repo: Path,
+    paths: TargetPaths,
+    tmp_path: Path,
+    *,
+    lane: Lane = Lane.C,
+    state: TaskState = TaskState.REVIEWING,
+    timeout_sec: int = 60,
+) -> Path:
+    worktree = add_task(
+        conn,
+        repo,
+        paths,
+        tmp_path / "worktrees",
+        lane=lane,
+        state=state,
+        timeout_sec=timeout_sec,
+    )
+    write(worktree / "src" / "feature.py", "VALUE = 'implemented'\n")
+    git(worktree, "add", ".")
+    git(worktree, "commit", "-qm", "implement")
+    return worktree
+
+
 FEATURE = "src/feature.py"
 GUARD = "src/guard.py"
 SAFETY = ("src/guard.py", "src/feature.py", "config/**")
@@ -240,116 +263,3 @@ def test_a_block_is_not_checked(
     target = make_target(repo, safety_paths=SAFETY)
     text = review_text(block=True)
     assert save(conn, paths, home, target, text) is TaskState.JUDGING
-
-
-# The Codex review
-
-
-def codex(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    scenario: str,
-    *,
-    safety_paths: tuple[str, ...] = SAFETY,
-    **extra: str,
-) -> ReviewRun:
-    return run_codex_review(
-        conn,
-        TASK,
-        target=make_target(repo, safety_paths=safety_paths),
-        config=make_config(),
-        paths=paths,
-        environ=make_env(home, scenario, **extra),
-        model="gpt-6.1-sol",
-        effort="high",
-        home=home,
-        rota_home=home / ".rota",
-    )
-
-
-def test_a_codex_pass_without_coverage_is_invalid(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    worktree: Path,
-) -> None:
-    result = codex(conn, repo, paths, home, "review_pass")
-    assert (result.outcome, result.state) == (
-        ReviewOutcome.INVALID,
-        TaskState.REVIEWING,
-    )
-    assert task_of(conn).state is TaskState.REVIEWING
-    assert not paths.review_path(TASK).exists()
-
-
-def test_a_codex_pass_with_coverage_is_saved(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    worktree: Path,
-) -> None:
-    coverage = json.dumps(items(*BOTH))
-    result = codex(conn, repo, paths, home, "review_cover", ROTA_FAKE_COVERAGE=coverage)
-    assert (result.outcome, result.state) == (ReviewOutcome.SAVED, TaskState.READY)
-
-
-def test_codex_is_told_the_changed_safety_files(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    worktree: Path,
-    tmp_path: Path,
-) -> None:
-    args_file = tmp_path / "args.json"
-    codex(conn, repo, paths, home, "review_args", ROTA_FAKE_ARGS_FILE=str(args_file))
-    seen = json.loads(args_file.read_text(encoding="utf-8"))
-    assert seen["stdin"] == review_prompt(
-        TASK,
-        spec_path=paths.tasks / f"{TASK}.md",
-        diff_path=paths.reviews / f"{TASK}.diff",
-        safety_files=BOTH,
-    )
-
-
-def test_codex_does_not_start_when_the_safety_files_are_unknown(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    worktree: Path,
-    tmp_path: Path,
-) -> None:
-    store.update_task(conn, TASK, test_sha=None)
-    args_file = tmp_path / "args.json"
-    with pytest.raises(ReviewFlowError):
-        codex(
-            conn, repo, paths, home, "review_args", ROTA_FAKE_ARGS_FILE=str(args_file)
-        )
-    assert not args_file.exists()
-    assert task_of(conn).state is TaskState.REVIEWING
-
-
-def test_the_prompt_lists_each_safety_file_on_its_own_line() -> None:
-    spec = Path("/", "o", "spec.md")
-    diff = Path("/", "o", "x.diff")
-    prompt = review_prompt(TASK, spec_path=spec, diff_path=diff, safety_files=BOTH)
-    lines = [line.removeprefix("- ") for line in prompt.splitlines()]
-    assert lines.count(FEATURE) == 1
-    assert lines.count(GUARD) == 1
-    for word in ('"coverage"', '"path"', '"checked"', "Korean", "PASS"):
-        assert word in prompt
-    assert "(none)" not in prompt
-    assert prompt.isascii()
-
-
-def test_the_prompt_says_when_no_safety_file_changed() -> None:
-    spec = Path("/", "o", "spec.md")
-    diff = Path("/", "o", "x.diff")
-    prompt = review_prompt(TASK, spec_path=spec, diff_path=diff, safety_files=())
-    assert "(none)" in prompt
-    assert '"coverage"' in prompt
