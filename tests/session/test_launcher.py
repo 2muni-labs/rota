@@ -87,11 +87,10 @@ def ready_warning(version: str) -> str:
 
 
 OK = CurrentCheck("ok", None, "2.1.319")
-CODEX_OK = CurrentCheck("ok", None, "0.160.0")
 
 
 def claude(current: CurrentCheck) -> dict[str, CurrentCheck]:
-    return {"claude": current, "codex": CODEX_OK}
+    return {"claude": current}
 
 
 def test_an_ok_check_without_a_candidate_has_no_warning() -> None:
@@ -129,63 +128,20 @@ def test_the_ready_warning_follows_the_pause_warning() -> None:
     ]
 
 
-# selfcheck_warnings for Codex (m-selfcheck-codex-cli)
-
-CODEX_PATH_HINT = (
-    "~/.rota/config의 [agents] codex가 ~/.rota/bin/codex를 가리키는지 확인하세요."
-)
+# Codex is no longer checked (ADR 0052)
 
 
-@pytest.mark.parametrize(
-    ("current", "expected"),
-    [
-        (
-            CurrentCheck("no_record", None, None),
-            [
-                "Codex 지금 버전 기록이 없어 새 배분을 멈췄습니다. "
-                "selfcheck가 초기 기록을 만들면 풀립니다."
-            ],
-        ),
-        (
-            CurrentCheck("mismatch", "sha256", "0.160.0"),
-            ["Codex가 마지막 전환 기록과 다릅니다(sha256). 새 배분을 멈췄습니다."],
-        ),
-        (
-            CurrentCheck("mismatch", "path", "0.160.0"),
-            [
-                "Codex가 마지막 전환 기록과 다릅니다(path). 새 배분을 멈췄습니다.",
-                CODEX_PATH_HINT,
-            ],
-        ),
-        (
-            CurrentCheck("error", "not_configured", None),
-            [
-                "Codex 버전 기록을 확인하지 못했습니다(not_configured). "
-                "새 배분을 멈췄습니다."
-            ],
-        ),
-    ],
-)
-def test_codex_warnings(current: CurrentCheck, expected: list[str]) -> None:
-    assert selfcheck_warnings({"claude": OK, "codex": current}, None) == expected
-
-
-def test_claude_comes_first_and_the_ready_warning_last() -> None:
+def test_a_codex_entry_gets_no_warning() -> None:
     currents = {
         "codex": CurrentCheck("mismatch", "path", "0.160.0"),
         "claude": CurrentCheck("no_record", None, None),
     }
     assert selfcheck_warnings(currents, "2.1.326") == [
         NO_RECORD,
-        "Codex가 마지막 전환 기록과 다릅니다(path). 새 배분을 멈췄습니다.",
-        CODEX_PATH_HINT,
         ready_warning("2.1.326"),
     ]
-
-
-def test_a_missing_agent_is_skipped() -> None:
     only_codex = {"codex": CurrentCheck("no_record", None, None)}
-    assert selfcheck_warnings(only_codex, None)[0].startswith("Codex ")
+    assert selfcheck_warnings(only_codex, None) == []
     assert selfcheck_warnings({}, None) == []
 
 

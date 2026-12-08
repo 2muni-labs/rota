@@ -3393,9 +3393,8 @@ def test_notify_needs_the_test_subcommand(rota: Call, args: tuple[str, ...]) -> 
 # rota open and rota watch --panels (M13)
 
 from rota import cli as cli_module  # noqa: E402
-from rota import selfcheck, selfcheck_codex  # noqa: E402
+from rota import selfcheck  # noqa: E402
 from rota.selfcheck import ClaudeReport, CurrentCheck, SwitchReport  # noqa: E402
-from rota.selfcheck_codex import CodexReport  # noqa: E402
 from rota.terminal import (  # noqa: E402
     MainPaneStatus,
     PaneRecord,
@@ -3504,7 +3503,6 @@ def openable(env: Env, monkeypatch: pytest.MonkeyPatch, target: None) -> None:
     write(env.hub / "config" / "agents" / "probe.md", OPEN_AGENT)
     write(env.rota_home / "config", AGENTS_CONFIG)
     fake_current(monkeypatch)
-    fake_codex_current(monkeypatch)
     fake_start(monkeypatch)
     hub_checks = Recorder(launcher_module.HubCheck(head_matches=True, latest=None))
     monkeypatch.setattr(launcher_module, "hub_check", hub_checks)
@@ -3525,8 +3523,7 @@ class Recorder(list[dict[str, object]]):
 
 
 CURRENT_OK = CurrentCheck("ok", None, "2.1.319")
-CODEX_OK = CurrentCheck("ok", None, "0.160.0")
-CURRENTS_OK = {"claude": CURRENT_OK.to_json(), "codex": CODEX_OK.to_json()}
+CURRENTS_OK = {"claude": CURRENT_OK.to_json()}
 
 
 def fake_current(
@@ -3534,14 +3531,6 @@ def fake_current(
 ) -> Recorder:
     recorder = Recorder(value)
     monkeypatch.setattr(selfcheck, "check_current_claude", recorder)
-    return recorder
-
-
-def fake_codex_current(
-    monkeypatch: pytest.MonkeyPatch, value: object = CODEX_OK
-) -> Recorder:
-    recorder = Recorder(value)
-    monkeypatch.setattr(selfcheck_codex, "check_current_codex", recorder)
     return recorder
 
 
@@ -4326,11 +4315,10 @@ def test_a_missing_tailscale_file_only_warns_on_network(
     """
     tools = env.home / "tools"
     claude = add_script(tools / "claude", output='{"loggedIn": true}')
-    codex = add_script(tools / "codex")
     add_token_script(env)
     write(
         env.rota_home / "config",
-        f'[agents]\nclaude = "{claude}"\ncodex = "{codex}"\n'
+        f'[agents]\nclaude = "{claude}"\n'
         "[doctor]\ndisk_warn_gb = 1\ndisk_fail_gb = 1\n"
         f'tailscale = "{tools / "no-such-tailscale"}"\n',
     )
@@ -4342,9 +4330,10 @@ def test_a_missing_tailscale_file_only_warns_on_network(
         for check in data["checks"]  # type: ignore[attr-defined]
     }
     assert levels["network"] == ("warn", "FileNotFoundError")
-    assert levels["codex_auth"] == ("ok", None)
-    assert levels["agent_versions"] == ("fail", "claude=no_record,codex=no_record")
-    assert levels["agent_latest"] == ("ok", "claude=no_record,codex=no_record")
+    assert "codex_auth" not in levels
+    assert levels["claude_auth"] == ("ok", None)
+    assert levels["agent_versions"] == ("fail", "claude=no_record")
+    assert levels["agent_latest"] == ("ok", "claude=no_record")
     assert data["paused"] == ["agent_unverified"]
     assert data["errors"] == []
 
@@ -4364,17 +4353,17 @@ def test_a_failing_check_is_not_a_doctor_failure(
     rota: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     check = DoctorCheck(
-        target="", item="codex_auth", level=CheckLevel.FAIL, detail="exit=1", at="t"
+        target="", item="claude_auth", level=CheckLevel.FAIL, detail="exit=1", at="t"
     )
-    fake_doctor(monkeypatch, DoctorReport(checks=(check,), paused=("codex_auth",)))
+    fake_doctor(monkeypatch, DoctorReport(checks=(check,), paused=("claude_auth",)))
     code, data = rota("doctor")
     assert code == 0, data
     assert data["ok"] is True
-    assert data["paused"] == ["codex_auth"]
+    assert data["paused"] == ["claude_auth"]
     assert data["checks"] == [
         {
             "target": "",
-            "item": "codex_auth",
+            "item": "claude_auth",
             "level": "fail",
             "detail": "exit=1",
             "at": "t",
@@ -4463,7 +4452,6 @@ def write_fresh_latest(env: Env) -> None:
                 "checked_at": datetime.now(UTC).isoformat(),
                 "agents": {
                     "claude": {"latest": "2.1.330", "error": None},
-                    "codex": {"latest": None, "error": "fetch"},
                 },
             }
         ),
@@ -4485,8 +4473,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
     No agents.json exists, so agent_versions fails and agent_unverified stays paused.
     """
     tools = env.home / "tools"
-    claude = add_script(tools / "claude", output='{"loggedIn": true}')
-    codex = add_script(tools / "codex", code=1)
+    claude = add_script(tools / "claude", output='{"loggedIn": false}', code=1)
     tailscale = add_script(
         tools / "tailscale",
         output='{"BackendState": "Running", "Self": {"Online": true}}',
@@ -4494,7 +4481,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
     add_token_script(env)
     write(
         env.rota_home / "config",
-        f'[agents]\nclaude = "{claude}"\ncodex = "{codex}"\n'
+        f'[agents]\nclaude = "{claude}"\n'
         f'[doctor]\ndisk_warn_gb = 1\ndisk_fail_gb = 1\ntailscale = "{tailscale}"\n',
     )
     write_fresh_latest(env)
@@ -4504,8 +4491,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
     assert contract_errors("doctor", data) == []
     levels = {check["item"]: check["level"] for check in data["checks"]}  # type: ignore[attr-defined]
     assert levels == {
-        "claude_auth": "ok",
-        "codex_auth": "fail",
+        "claude_auth": "fail",
         "github_app": "ok",
         "disk": "ok",
         "network": "ok",
@@ -4513,17 +4499,17 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
         "agent_latest": "ok",
     }
     details = {check["item"]: check["detail"] for check in data["checks"]}  # type: ignore[attr-defined]
-    assert details["agent_latest"] == "claude=no_record,codex=no_record"
-    assert data["paused"] == ["agent_unverified", "codex_auth"]
+    assert details["agent_latest"] == "claude=no_record"
+    assert data["paused"] == ["agent_unverified", "claude_auth"]
     assert TOKEN not in json.dumps(data)
-    assert rota("next")[1]["paused"] == ["agent_unverified", "codex_auth"]
+    assert rota("next")[1]["paused"] == ["agent_unverified", "claude_auth"]
     pauses = rota("status")[1]["paused"]
     assert [(pause["reason"], pause["note"]) for pause in pauses] == [  # type: ignore[union-attr,index]
-        ("agent_unverified", "claude=no_record,codex=no_record"),
-        ("codex_auth", "exit=1"),
+        ("agent_unverified", "claude=no_record"),
+        ("claude_auth", "exit=1"),
     ]
 
-    add_script(codex)
+    add_script(claude, output='{"loggedIn": true}')
     code, data = rota("doctor")
     assert code == 0, data
     assert data["paused"] == ["agent_unverified"]
@@ -5240,25 +5226,10 @@ CLAUDE_REPORT = ClaudeReport(
 )
 
 
-CODEX_REPORT = CodexReport(
-    "not_automated", None, "0.160.0", "0.171.0", "0.170.0", (), (), True, None
-)
-
-
 @pytest.fixture
 def selfcheckable(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     write(env.rota_home / "config", AGENTS_CONFIG)
     fake_current(monkeypatch)
-    fake_codex_current(monkeypatch)
-    fake_run_codex(monkeypatch)
-
-
-def fake_run_codex(
-    monkeypatch: pytest.MonkeyPatch, report: CodexReport = CODEX_REPORT
-) -> Recorder:
-    recorder = Recorder(report)
-    monkeypatch.setattr(selfcheck_codex, "run_codex", recorder)
-    return recorder
 
 
 def fake_run_claude(
@@ -5293,7 +5264,6 @@ def test_selfcheck_runs_claude_and_checks_the_version(
     assert data == {
         "ok": True,
         "claude": CLAUDE_REPORT.to_json(),
-        "codex": CODEX_REPORT.to_json(),
         "current": CURRENTS_OK,
         "paused": [],
     }
@@ -5323,7 +5293,7 @@ def test_selfcheck_reports_an_error_with_exit_20(
     assert data["error"] == "selfcheck_error"
     assert data["message"] == "selfcheck를 완료하지 못했습니다."
     assert data["claude"] == report.to_json()
-    assert data["codex"] == CODEX_REPORT.to_json()
+    assert "codex" not in data
     assert data["current"] == CURRENTS_OK
 
 
@@ -5373,32 +5343,24 @@ def test_selfcheck_without_agent_paths_pauses_without_checking(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_run_claude(monkeypatch)
-    fake_run_codex(monkeypatch)
     sent = fake_send(monkeypatch)
     current = fake_current(monkeypatch)
-    codex_current = fake_codex_current(monkeypatch)
     code, data = rota("selfcheck")
     assert code == 0, data
     not_configured = {"status": "error", "reason": "not_configured", "version": None}
-    assert data["current"] == {"claude": not_configured, "codex": not_configured}
-    assert current == [] and codex_current == []
-    assert pause_rows(env) == [
-        (
-            "agent_unverified",
-            "claude=error:not_configured,codex=error:not_configured",
-        )
-    ]
+    assert data["current"] == {"claude": not_configured}
+    assert current == []
+    assert pause_rows(env) == [("agent_unverified", "claude=error:not_configured")]
     assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "claude,codex")
+        (("agent_unverified",), "claude")
     ]
 
 
 def test_selfcheck_needs_the_hub(rota: Call, monkeypatch: pytest.MonkeyPatch) -> None:
     run = fake_run_claude(monkeypatch)
-    codex = fake_run_codex(monkeypatch)
     monkeypatch.delenv("ROTA_HUB")
     assert_error(rota("selfcheck"), USAGE, "usage")
-    assert run == [] and codex == []
+    assert run == []
 
 
 @pytest.mark.usefixtures("selfcheckable")
@@ -5408,7 +5370,6 @@ def test_selfcheck_apply_switches_claude(
 ) -> None:
     apply = fake_switch(monkeypatch, "apply_claude", APPLIED)
     run = fake_run_claude(monkeypatch)
-    codex = fake_run_codex(monkeypatch)
     code, data = rota("selfcheck", *args)
     assert code == 0, data
     assert data == {
@@ -5425,7 +5386,7 @@ def test_selfcheck_apply_switches_claude(
         env.rota_home,
         env.home,
     )
-    assert run == [] and codex == []
+    assert run == []
 
 
 @pytest.mark.usefixtures("selfcheckable")
@@ -5507,145 +5468,6 @@ def test_a_switch_error_exits_20(rota: Call, monkeypatch: pytest.MonkeyPatch) ->
     }
 
 
-CODEX_APPLIED = SwitchReport("applied", None, "0.170.0", "0.160.0", None, ("0.150.0",))
-CODEX_ROLLED_BACK = SwitchReport(
-    "rolled_back", None, "0.160.0", "0.170.0", "codex@0.170.0", ()
-)
-
-
-def fake_codex_switch(
-    monkeypatch: pytest.MonkeyPatch, name: str, report: SwitchReport
-) -> Recorder:
-    recorder = Recorder(report)
-    monkeypatch.setattr(selfcheck_codex, name, recorder)
-    return recorder
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_selfcheck_apply_codex_switches_codex(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    apply = fake_codex_switch(monkeypatch, "apply_codex", CODEX_APPLIED)
-    rollback = fake_codex_switch(monkeypatch, "rollback_codex", CODEX_ROLLED_BACK)
-    claude_apply = fake_switch(monkeypatch, "apply_claude", APPLIED)
-    claude_rollback = fake_switch(monkeypatch, "rollback_claude", ROLLED_BACK)
-    run = fake_run_claude(monkeypatch)
-    codex = fake_run_codex(monkeypatch)
-    code, data = rota("selfcheck", "--apply", "codex")
-    assert code == 0, data
-    assert data == {
-        "ok": True,
-        "switch": CODEX_APPLIED.to_json(),
-        "current": CURRENTS_OK,
-        "paused": [],
-    }
-    [call] = apply
-    assert set(call) == {"args", "hub", "rota_home", "home", "now"}
-    assert (call["args"], call["hub"], call["rota_home"], call["home"]) == (
-        (),
-        env.hub,
-        env.rota_home,
-        env.home,
-    )
-    assert rollback == [] and claude_apply == [] and claude_rollback == []
-    assert run == [] and codex == []
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_selfcheck_rollback_codex_reports_the_hold_example(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    apply = fake_codex_switch(monkeypatch, "apply_codex", CODEX_APPLIED)
-    rollback = fake_codex_switch(monkeypatch, "rollback_codex", CODEX_ROLLED_BACK)
-    claude_rollback = fake_switch(monkeypatch, "rollback_claude", ROLLED_BACK)
-    code, data = rota("selfcheck", "--rollback", "codex")
-    assert code == 0, data
-    assert data["switch"] == CODEX_ROLLED_BACK.to_json()
-    assert data["current"] == CURRENTS_OK
-    assert data["switch"]["hold"] == "codex@0.170.0"  # type: ignore[index]
-    [call] = rollback
-    assert set(call) == {"args", "rota_home", "home", "now"}
-    assert (call["args"], call["rota_home"], call["home"]) == (
-        (),
-        env.rota_home,
-        env.home,
-    )
-    assert apply == [] and claude_rollback == []
-
-
-@pytest.mark.usefixtures("selfcheckable")
-@pytest.mark.parametrize(
-    ("args", "name"),
-    [
-        (("--apply", "codex"), "apply_codex"),
-        (("--rollback", "codex"), "rollback_codex"),
-    ],
-)
-def test_a_refused_codex_switch_exits_64_without_checking(
-    rota: Call, monkeypatch: pytest.MonkeyPatch, args: tuple[str, ...], name: str
-) -> None:
-    report = SwitchReport("refused", "config", "0.160.0", None, None, ())
-    fake_codex_switch(monkeypatch, name, report)
-    current = fake_current(monkeypatch)
-    code, data = rota("selfcheck", *args)
-    assert code == USAGE
-    assert data == {
-        "ok": False,
-        "error": "refused",
-        "message": "전환할 수 없습니다: config",
-        "switch": report.to_json(),
-    }
-    assert current == []
-
-
-@pytest.mark.usefixtures("selfcheckable")
-@pytest.mark.parametrize(
-    ("status", "reason", "code", "error", "message"),
-    [
-        ("busy", None, 20, "busy", "다른 selfcheck가 실행 중입니다."),
-        (
-            "error",
-            "config_write",
-            20,
-            "switch_error",
-            "전환 중 오류가 발생했습니다: config_write",
-        ),
-    ],
-)
-def test_a_codex_switch_that_cannot_finish_exits_20(
-    rota: Call,
-    monkeypatch: pytest.MonkeyPatch,
-    status: str,
-    reason: str | None,
-    code: int,
-    error: str,
-    message: str,
-) -> None:
-    report = SwitchReport(status, reason, "0.160.0", None, None, ())
-    fake_codex_switch(monkeypatch, "apply_codex", report)
-    assert rota("selfcheck", "--apply", "codex") == (
-        code,
-        {"ok": False, "error": error, "message": message, "switch": report.to_json()},
-    )
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_a_codex_switch_lifts_the_pause(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_run_claude(monkeypatch)
-    fake_run_codex(monkeypatch)
-    fake_send(monkeypatch)
-    fake_current(monkeypatch)
-    fake_codex_current(monkeypatch, CurrentCheck("mismatch", "path", "0.160.0"))
-    rota("selfcheck")
-    assert pause_rows(env) != []
-    fake_codex_current(monkeypatch, CODEX_OK)
-    fake_codex_switch(monkeypatch, "rollback_codex", CODEX_ROLLED_BACK)
-    assert rota("selfcheck", "--rollback", "codex")[1]["paused"] == []
-    assert pause_rows(env) == []
-
-
 @pytest.mark.usefixtures("selfcheckable")
 @pytest.mark.parametrize(
     "args",
@@ -5666,181 +5488,6 @@ def test_bad_selfcheck_arguments_are_usage_errors(
 
 
 # Codex in rota open, rota selfcheck (m-selfcheck-codex-cli)
-
-CODEX_NO_RECORD_WARNING = (
-    "Codex 지금 버전 기록이 없어 새 배분을 멈췄습니다. "
-    "selfcheck가 초기 기록을 만들면 풀립니다."
-)
-CODEX_PATH_WARNINGS = [
-    "Codex가 마지막 전환 기록과 다릅니다(path). 새 배분을 멈췄습니다.",
-    "~/.rota/config의 [agents] codex가 ~/.rota/bin/codex를 가리키는지 확인하세요.",
-]
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_checks_the_configured_codex_path(
-    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    codex_current = fake_codex_current(monkeypatch)
-    code, data = rota("open", TARGET)
-    assert code == 0, data
-    assert codex_current == [
-        {"args": (), "rota_home": env.rota_home, "codex_path": Path(CODEX_BIN)}
-    ]
-    assert data["warnings"] == []
-    assert pause_rows(env) == []
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_pauses_and_notifies_for_codex_alone(
-    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_codex_current(monkeypatch, CurrentCheck("no_record", None, None))
-    sent = fake_send(monkeypatch)
-    code, data = rota("open", TARGET)
-    assert code == 0, data
-    assert data["warnings"] == [CODEX_NO_RECORD_WARNING]
-    assert pause_rows(env) == [("agent_unverified", "codex=no_record")]
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "codex")
-    ]
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_names_both_agents_in_order(
-    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_current(monkeypatch, CurrentCheck("no_record", None, None))
-    fake_codex_current(monkeypatch, CurrentCheck("mismatch", "path", "0.160.0"))
-    sent = fake_send(monkeypatch)
-    code, data = rota("open", TARGET)
-    assert code == 0, data
-    assert data["warnings"] == [NO_RECORD_WARNING, *CODEX_PATH_WARNINGS]
-    assert pause_rows(env) == [
-        ("agent_unverified", "claude=no_record,codex=mismatch:path")
-    ]
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "claude,codex")
-    ]
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_without_a_codex_path_does_not_check_codex(
-    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write(env.rota_home / "config", f'[agents]\nclaude = "{CLAUDE_BIN}"\n')
-    codex_current = fake_codex_current(monkeypatch)
-    fake_send(monkeypatch)
-    code, data = rota("open", TARGET)
-    assert code == 0, data
-    assert codex_current == []
-    assert pause_rows(env) == [("agent_unverified", "codex=error:not_configured")]
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_lifts_the_pause_only_when_both_agents_are_verified(
-    rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_send(monkeypatch)
-    fake_codex_current(monkeypatch, CurrentCheck("mismatch", "path", "0.160.0"))
-    rota("open", TARGET)
-    open_options(terminals)["exists"] = True
-    fake_current(monkeypatch, CurrentCheck("ok", None, "2.1.326"))
-    rota("open", TARGET)
-    assert pause_rows(env) == [("agent_unverified", "codex=mismatch:path")]
-    fake_codex_current(monkeypatch)
-    rota("open", TARGET)
-    assert pause_rows(env) == []
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_selfcheck_runs_codex_after_claude_with_the_same_time(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    order: list[str] = []
-
-    def claude(**kwargs: object) -> ClaudeReport:
-        order.append("claude")
-        claude_calls.append(kwargs)
-        return CLAUDE_REPORT
-
-    def codex(**kwargs: object) -> CodexReport:
-        order.append("codex")
-        codex_calls.append(kwargs)
-        return CODEX_REPORT
-
-    claude_calls: list[dict[str, object]] = []
-    codex_calls: list[dict[str, object]] = []
-    monkeypatch.setattr(selfcheck, "run_claude", claude)
-    monkeypatch.setattr(selfcheck_codex, "run_codex", codex)
-    code, data = rota("selfcheck")
-    assert code == 0, data
-    assert order == ["claude", "codex"]
-    [call] = codex_calls
-    assert set(call) == {"hub", "rota_home", "home", "settings", "now"}
-    assert (call["hub"], call["rota_home"], call["home"]) == (
-        env.hub,
-        env.rota_home,
-        env.home,
-    )
-    assert call["settings"].codex_path == Path(CODEX_BIN)  # type: ignore[attr-defined]
-    assert call["now"] == claude_calls[0]["now"]
-    assert data["codex"] == CODEX_REPORT.to_json()
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_a_codex_selfcheck_error_exits_20(
-    rota: Call, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_run_claude(monkeypatch)
-    report = CodexReport("error", "io", None, None, None, (), (), False, None)
-    fake_run_codex(monkeypatch, report)
-    code, data = rota("selfcheck")
-    assert code == 20
-    assert data["ok"] is False
-    assert data["error"] == "selfcheck_error"
-    assert data["message"] == "selfcheck를 완료하지 못했습니다."
-    assert data["claude"] == CLAUDE_REPORT.to_json()
-    assert data["codex"] == report.to_json()
-    assert data["current"] == CURRENTS_OK
-
-
-@pytest.mark.usefixtures("selfcheckable")
-@pytest.mark.parametrize(
-    "status", ["busy", "unverified", "unknown", "up_to_date", "not_automated"]
-)
-def test_other_codex_statuses_exit_zero(
-    rota: Call, monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
-    fake_run_claude(monkeypatch)
-    report = CodexReport(status, None, None, None, None, (), (), False, None)
-    fake_run_codex(monkeypatch, report)
-    code, data = rota("selfcheck")
-    assert code == 0, data
-    assert data["ok"] is True
-    assert data["codex"]["status"] == status  # type: ignore[index]
-
-
-@pytest.mark.usefixtures("selfcheckable")
-def test_selfcheck_pauses_for_codex_and_lifts_after_the_bootstrap(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_run_claude(monkeypatch)
-    sent = fake_send(monkeypatch)
-    fake_codex_current(monkeypatch, CurrentCheck("no_record", None, None))
-    code, data = rota("selfcheck")
-    assert code == 0, data
-    assert data["paused"] == ["agent_unverified"]
-    assert data["current"] == {
-        "claude": CURRENT_OK.to_json(),
-        "codex": {"status": "no_record", "reason": None, "version": None},
-    }
-    assert pause_rows(env) == [("agent_unverified", "codex=no_record")]
-    fake_codex_current(monkeypatch)
-    assert rota("selfcheck")[1]["paused"] == []
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "codex")
-    ]
 
 
 # rota show (schemas/cli/show.v1.json)
@@ -6433,8 +6080,9 @@ def test_a_closed_pipe_ends_events_quietly(env: Env) -> None:
 def contract_errors(command: str, data: dict[str, object]) -> list[str]:
     import jsonschema
 
+    version = data["schema_version"]
     schema = json.loads(
-        (HUB_SOURCE / "schemas" / "cli" / f"{command}.v1.json").read_text(
+        (HUB_SOURCE / "schemas" / "cli" / f"{command}.v{version}.json").read_text(
             encoding="utf-8"
         )
     )
@@ -6766,11 +6414,8 @@ def fake_binary(path: Path, output: str) -> Path:
 def versions_setup(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     bin_dir = env.home / "fakebin"
     claude = fake_binary(bin_dir / "claude", "2.1.330 (Claude Code)")
-    codex = fake_binary(bin_dir / "codex", "codex-cli 0.171.0")
     fake_binary(bin_dir / "tmux", "tmux 3.8")
-    write(
-        env.rota_home / "config", f'[agents]\nclaude = "{claude}"\ncodex = "{codex}"\n'
-    )
+    write(env.rota_home / "config", f'[agents]\nclaude = "{claude}"\n')
     monkeypatch.setenv("PATH", str(bin_dir))
     # Under concurrent full suites a fresh fake binary took up to 30 s to answer
     # (2026-11-27, #654), past the 10 s production limit.
@@ -6785,8 +6430,9 @@ def test_versions_reports_configured_binaries_and_the_contract(
     assert code == 0, data
     assert contract_errors("versions", data) == []
     assert list(data)[:2] == ["ok", "schema_version"]
+    assert data["schema_version"] == 2
+    assert list(data["agents"]) == ["claude"]  # type: ignore[call-overload]
     assert data["agents"]["claude"]["installed"] == "2.1.330"  # type: ignore[index]
-    assert data["agents"]["codex"]["installed"] == "0.171.0"  # type: ignore[index]
     assert data["tools"]["tmux"]["installed"] == "3.8"  # type: ignore[index]
     assert data["rota"] == {  # the env hub is not a git clone
         "installed": importlib.metadata.version("rota"),
@@ -6812,14 +6458,14 @@ def test_versions_without_agent_paths_reports_them_unknown(
     code, data = rota("versions")
     assert code == 0, data
     assert contract_errors("versions", data) == []
-    for agent in ("claude", "codex"):
-        assert data["agents"][agent]["installed"] is None  # type: ignore[index]
+    assert data["agents"]["claude"]["installed"] is None  # type: ignore[index]
+    assert "codex" not in data["agents"]  # type: ignore[operator]
 
 
 def test_versions_with_a_bad_config_is_a_config_error(rota: Call, env: Env) -> None:
     write(env.rota_home / "config", "[agents]\nclaude = 5\n")
     code, data = rota("versions")
-    assert (code, data["error"], data["schema_version"]) == (USAGE, "config", 1)
+    assert (code, data["error"], data["schema_version"]) == (USAGE, "config", 2)
     assert contract_errors("versions", data) == []
 
 
@@ -6828,7 +6474,7 @@ def test_versions_with_bad_pins_is_a_config_error(rota: Call, env: Env) -> None:
     pins.unlink()
     write(pins, "[claude]\nversion = 1\n")
     code, data = rota("versions")
-    assert (code, data["error"], data["schema_version"]) == (USAGE, "config", 1)
+    assert (code, data["error"], data["schema_version"]) == (USAGE, "config", 2)
     assert contract_errors("versions", data) == []
 
 
@@ -6836,7 +6482,7 @@ def test_versions_needs_the_hub(rota: Call, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.delenv("ROTA_HUB")
     code, data = rota("versions")
     assert_error((code, data), USAGE, "usage")
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == 2
 
 
 def test_versions_hands_its_inputs_to_build_report(
@@ -6856,7 +6502,7 @@ def test_versions_hands_its_inputs_to_build_report(
     assert call["rota_home"] == env.rota_home
     assert call["hub"] == env.hub
     assert call["claude_path"] == env.home / "fakebin" / "claude"
-    assert call["codex_path"] == env.home / "fakebin" / "codex"
+    assert "codex_path" not in call
     assert call["tmux_path"] == env.home / "fakebin" / "tmux"
     assert call["rota_version"] == importlib.metadata.version("rota")
 
@@ -7021,19 +6667,6 @@ def test_a_claude_spec_is_not_compared_with_the_codex_record(
     assert code == 0, data
 
 
-def test_versions_reports_the_models_of_the_records(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    versions_setup(env, monkeypatch)
-    record_codex_model(env, "gpt-6.2-sol")
-    code, data = rota("versions")
-    assert code == 0, data
-    agents = data["agents"]
-    assert agents["codex"]["models"] == {"model": "gpt-6.2-sol", "source": "record"}
-    assert agents["claude"]["models"] is None
-    assert contract_errors("versions", data) == []
-
-
 # Session settings file (ADR 0034)
 
 
@@ -7103,9 +6736,3 @@ def test_other_config_errors_stay_refused(rota: Call, env: Env) -> None:
     commit_tests(prepare(rota, env))
     write(env.rota_home / "config", '[main]\nagent = "codex"\nx = 1\n')
     assert_error(rota("dispatch", TASK, unchecked=True), USAGE, "refused")
-
-
-# [merge] mode reaches the waiter (m-merge-user-mode)
-
-
-# Claude items skipped for a Codex main (technical design 5.6, m-claude-retire)

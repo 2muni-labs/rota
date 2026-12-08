@@ -44,7 +44,8 @@ def write_pins(hub: Path, text: str = PINS) -> Path:
     return hub
 
 
-def write_agents(rota_home: Path, claude: str | None, codex: str | None) -> None:
+def write_agents(rota_home: Path, claude: str | None, codex: str | None = None) -> None:
+    """Write agents.json; a codex entry stands for one an older rota left."""
     agents: dict[str, object] = {}
     for name, version in (("claude", claude), ("codex", codex)):
         if version is None:
@@ -81,28 +82,16 @@ class FakeFetch:
         return value
 
 
-def healthy(claude: str = "2.1.330", codex: str = "0.171.0") -> FakeFetch:
-    return FakeFetch(
-        {
-            CLAUDE_URL: (200, f"{claude}\n".encode()),
-            CODEX_URL: (
-                200,
-                json.dumps({"name": "@openai/codex", "version": codex}).encode(),
-            ),
-        }
-    )
+def healthy(claude: str = "2.1.330") -> FakeFetch:
+    # No answer for CODEX_URL: a fetch of it raises KeyError (ADR 0052).
+    return FakeFetch({CLAUDE_URL: (200, f"{claude}\n".encode())})
 
 
 CLAUDE_LATEST = AgentLatest("2.1.330", None)
-CODEX_LATEST = AgentLatest("0.171.0", None)
 
 
-def record(
-    checked_at: datetime,
-    claude: AgentLatest = CLAUDE_LATEST,
-    codex: AgentLatest = CODEX_LATEST,
-) -> LatestRecord:
-    return LatestRecord(checked_at.isoformat(), {"claude": claude, "codex": codex})
+def record(checked_at: datetime, claude: AgentLatest = CLAUDE_LATEST) -> LatestRecord:
+    return LatestRecord(checked_at.isoformat(), {"claude": claude})
 
 
 @pytest.fixture
@@ -123,7 +112,7 @@ def hub(tmp_path: Path) -> Path:
 def test_constants_follow_the_design() -> None:
     assert latest.CHECK_INTERVAL == timedelta(hours=24)
     assert latest.FETCH_TIMEOUT_SEC == 10
-    assert latest.AGENTS == ("claude", "codex")
+    assert latest.AGENTS == ("claude",)
     assert latest.LATEST_FORMAT == 1
 
 
@@ -135,14 +124,20 @@ def test_the_record_lives_in_the_rota_home(rota_home: Path) -> None:
 
 
 def test_urls_come_from_the_hub_pins(hub: Path) -> None:
-    assert latest.load_urls(hub) == {"claude": CLAUDE_URL, "codex": CODEX_URL}
+    # The [codex] table in PINS is ignored (ADR 0052).
+    assert latest.load_urls(hub) == {"claude": CLAUDE_URL}
 
 
 def test_the_real_pins_name_https_latest_urls() -> None:
     root = Path(__file__).resolve().parents[2]
     urls = latest.load_urls(root)
-    assert set(urls) == {"claude", "codex"}
+    assert set(urls) == {"claude"}
     assert all(url.startswith("https://") for url in urls.values())
+
+
+def test_pins_without_a_codex_table_load(tmp_path: Path) -> None:
+    hub = write_pins(tmp_path / "hub", f'[claude]\nlatest_url = "{CLAUDE_URL}"\n')
+    assert latest.load_urls(hub) == {"claude": CLAUDE_URL}
 
 
 @pytest.mark.parametrize(
@@ -150,12 +145,12 @@ def test_the_real_pins_name_https_latest_urls() -> None:
     [
         None,
         "not toml [",
-        PINS.replace(f'latest_url = "{CODEX_URL}"', ""),
+        PINS.replace(f'latest_url = "{CLAUDE_URL}"', ""),
         PINS.replace(CLAUDE_URL, "http://downloads.example/latest"),
-        PINS.replace(f'"{CODEX_URL}"', "3"),
-        '[claude]\nlatest_url = "https://a.example/latest"\n',
+        PINS.replace(f'"{CLAUDE_URL}"', "3"),
+        '[codex]\nlatest_url = "https://a.example/latest"\n',
     ],
-    ids=["missing", "syntax", "no-codex-url", "not-https", "not-string", "no-codex"],
+    ids=["missing", "syntax", "no-claude-url", "not-https", "not-string", "no-claude"],
 )
 def test_unreadable_pins_raise(tmp_path: Path, text: str | None) -> None:
     hub = tmp_path / "hub"
@@ -178,12 +173,6 @@ def test_unreadable_pins_raise(tmp_path: Path, text: str | None) -> None:
         ("claude", 200, b"2.1.330-beta.1", AgentLatest(None, "format")),
         ("claude", 200, b"", AgentLatest(None, "format")),
         ("claude", 200, b"\xff\xfe", AgentLatest(None, "format")),
-        ("codex", 200, b'{"version": "0.171.0"}', AgentLatest("0.171.0", None)),
-        ("codex", 200, b'{"version": "0.172.0-alpha.3"}', AgentLatest(None, "format")),
-        ("codex", 200, b'{"version": 7}', AgentLatest(None, "format")),
-        ("codex", 200, b'["0.171.0"]', AgentLatest(None, "format")),
-        ("codex", 200, b"0.171.0", AgentLatest(None, "format")),
-        ("codex", 500, b'{"version": "0.171.0"}', AgentLatest(None, "http")),
     ],
 )
 def test_responses_are_classified(
@@ -221,16 +210,13 @@ def test_versions_compare_numerically(a: str, b: str, expected: int) -> None:
 
 def test_a_written_record_reads_back(rota_home: Path) -> None:
     path = latest.latest_path(rota_home)
-    value = record(NOW, codex=AgentLatest(None, "fetch"))
+    value = record(NOW)
     latest.write_record(path, value)
     assert latest.read_record(path) == value
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "format": 1,
         "checked_at": NOW.isoformat(),
-        "agents": {
-            "claude": {"latest": "2.1.330", "error": None},
-            "codex": {"latest": None, "error": "fetch"},
-        },
+        "agents": {"claude": {"latest": "2.1.330", "error": None}},
     }
     assert [p.name for p in rota_home.iterdir()] == ["latest.json"]
 
@@ -254,10 +240,7 @@ def test_a_missing_record_reads_as_none(rota_home: Path) -> None:
 GOOD = {
     "format": 1,
     "checked_at": NOW.isoformat(),
-    "agents": {
-        "claude": {"latest": "2.1.330", "error": None},
-        "codex": {"latest": None, "error": "http"},
-    },
+    "agents": {"claude": {"latest": "2.1.330", "error": None}},
 }
 
 
@@ -270,23 +253,11 @@ GOOD = {
         {**GOOD, "format": True},
         {**GOOD, "checked_at": "yesterday"},
         {**GOOD, "checked_at": "2026-11-24T12:00:00"},
-        {**GOOD, "agents": {"claude": GOOD["agents"]["claude"]}},  # type: ignore[index]
-        {
-            **GOOD,
-            "agents": {**GOOD["agents"], "codex": {"latest": None, "error": "other"}},
-        },  # type: ignore[dict-item]
-        {
-            **GOOD,
-            "agents": {**GOOD["agents"], "codex": {"latest": "0.1.0", "error": "http"}},
-        },  # type: ignore[dict-item]
-        {
-            **GOOD,
-            "agents": {**GOOD["agents"], "codex": {"latest": None, "error": None}},
-        },  # type: ignore[dict-item]
-        {
-            **GOOD,
-            "agents": {**GOOD["agents"], "codex": {"latest": "v1", "error": None}},
-        },  # type: ignore[dict-item]
+        {**GOOD, "agents": {"codex": {"latest": None, "error": "http"}}},
+        {**GOOD, "agents": {"claude": {"latest": None, "error": "other"}}},
+        {**GOOD, "agents": {"claude": {"latest": "2.1.330", "error": "http"}}},
+        {**GOOD, "agents": {"claude": {"latest": None, "error": None}}},
+        {**GOOD, "agents": {"claude": {"latest": "v1", "error": None}}},
     ],
     ids=[
         "not-json",
@@ -312,7 +283,17 @@ def test_a_malformed_record_reads_as_none(rota_home: Path, value: object) -> Non
 def test_the_good_sample_reads(rota_home: Path) -> None:
     path = latest.latest_path(rota_home)
     path.write_text(json.dumps(GOOD), encoding="utf-8")
-    assert latest.read_record(path) == record(NOW, codex=AgentLatest(None, "http"))
+    assert latest.read_record(path) == record(NOW)
+
+
+def test_a_codex_entry_an_older_rota_wrote_is_ignored(rota_home: Path) -> None:
+    path = latest.latest_path(rota_home)
+    old = {
+        **GOOD,
+        "agents": {**GOOD["agents"], "codex": {"latest": "0.171.0", "error": None}},
+    }
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert latest.read_record(path) == record(NOW)
 
 
 # refresh
@@ -322,7 +303,7 @@ def test_a_missing_record_is_fetched_and_written(rota_home: Path, hub: Path) -> 
     fetch = healthy()
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
     assert value == record(NOW)
-    assert fetch.calls == [(CLAUDE_URL, 10), (CODEX_URL, 10)]
+    assert fetch.calls == [(CLAUDE_URL, 10)]
     assert latest.read_record(latest.latest_path(rota_home)) == value
 
 
@@ -353,7 +334,7 @@ def test_an_old_or_future_record_is_fetched_again(
     fetch = healthy()
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
     assert value == record(NOW)
-    assert len(fetch.calls) == 2
+    assert len(fetch.calls) == 1
 
 
 def test_a_malformed_record_is_fetched_again(rota_home: Path, hub: Path) -> None:
@@ -367,22 +348,22 @@ def test_a_malformed_record_is_fetched_again(rota_home: Path, hub: Path) -> None
 def test_failures_are_recorded_so_the_next_fetch_waits_a_day(
     rota_home: Path, hub: Path
 ) -> None:
-    fetch = FakeFetch({CLAUDE_URL: OSError("offline"), CODEX_URL: (503, b"")})
+    fetch = FakeFetch({CLAUDE_URL: OSError("offline")})
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
-    assert value == record(NOW, AgentLatest(None, "fetch"), AgentLatest(None, "http"))
+    assert value == record(NOW, AgentLatest(None, "fetch"))
     later = NOW + timedelta(minutes=10)
     again = latest.refresh(rota_home=rota_home, hub=hub, now=later, fetch=fetch)
     assert again == value
-    assert len(fetch.calls) == 2
+    assert len(fetch.calls) == 1
 
 
-def test_any_fetch_exception_is_a_fetch_error(rota_home: Path, hub: Path) -> None:
-    fetch = FakeFetch({CLAUDE_URL: ValueError("odd"), CODEX_URL: TimeoutError()})
+@pytest.mark.parametrize("error", [ValueError("odd"), TimeoutError()])
+def test_any_fetch_exception_is_a_fetch_error(
+    rota_home: Path, hub: Path, error: Exception
+) -> None:
+    fetch = FakeFetch({CLAUDE_URL: error})
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
-    assert value.agents == {
-        "claude": AgentLatest(None, "fetch"),
-        "codex": AgentLatest(None, "fetch"),
-    }
+    assert value.agents == {"claude": AgentLatest(None, "fetch")}
 
 
 def test_unreadable_pins_raise_when_a_fetch_is_due(
@@ -400,15 +381,12 @@ def test_unreadable_pins_raise_when_a_fetch_is_due(
 
 def test_current_versions_come_from_agents_json(rota_home: Path) -> None:
     write_agents(rota_home, "2.1.319", "0.171.0")
-    assert latest.current_versions(rota_home) == {
-        "claude": "2.1.319",
-        "codex": "0.171.0",
-    }
+    assert latest.current_versions(rota_home) == {"claude": "2.1.319"}
 
 
 def test_a_missing_agent_has_no_current_version(rota_home: Path) -> None:
-    write_agents(rota_home, "2.1.319", None)
-    assert latest.current_versions(rota_home) == {"claude": "2.1.319", "codex": None}
+    write_agents(rota_home, None, "0.171.0")
+    assert latest.current_versions(rota_home) == {"claude": None}
 
 
 @pytest.mark.parametrize("text", [None, "{", '{"format": 9, "agents": {}}'])
@@ -417,7 +395,7 @@ def test_an_unreadable_agents_state_has_no_current_versions(
 ) -> None:
     if text is not None:
         (rota_home / "agents.json").write_text(text, encoding="utf-8")
-    assert latest.current_versions(rota_home) == {"claude": None, "codex": None}
+    assert latest.current_versions(rota_home) == {"claude": None}
 
 
 # check
@@ -439,39 +417,28 @@ def test_a_current_newer_than_latest_is_ok(rota_home: Path, hub: Path) -> None:
     assert judge(rota_home, hub, healthy()) == (CheckLevel.OK, None)
 
 
-@pytest.mark.parametrize(
-    ("claude", "codex", "detail"),
-    [
-        ("2.1.319", "0.171.0", "claude=behind"),
-        ("2.1.330", "0.160.0", "codex=behind"),
-        ("2.1.319", "0.160.0", "claude=behind,codex=behind"),
-    ],
-)
-def test_an_agent_behind_latest_warns(
-    rota_home: Path, hub: Path, claude: str, codex: str, detail: str
-) -> None:
-    write_agents(rota_home, claude, codex)
-    assert judge(rota_home, hub, healthy()) == (CheckLevel.WARN, detail)
+def test_an_agent_behind_latest_warns(rota_home: Path, hub: Path) -> None:
+    write_agents(rota_home, "2.1.319", "0.160.0")
+    assert judge(rota_home, hub, healthy()) == (CheckLevel.WARN, "claude=behind")
+
+
+def test_an_old_codex_record_is_not_judged(rota_home: Path, hub: Path) -> None:
+    write_agents(rota_home, "2.1.330", "0.160.0")
+    assert judge(rota_home, hub, healthy()) == (CheckLevel.OK, None)
 
 
 def test_unknown_latest_and_no_record_are_ok_with_detail(
     rota_home: Path, hub: Path
 ) -> None:
     write_agents(rota_home, None, "0.171.0")
-    fetch = FakeFetch({CLAUDE_URL: (200, b"2.1.330"), CODEX_URL: OSError("offline")})
-    assert judge(rota_home, hub, fetch) == (
-        CheckLevel.OK,
-        "claude=no_record,codex=unknown",
-    )
+    fetch = FakeFetch({CLAUDE_URL: (200, b"2.1.330")})
+    assert judge(rota_home, hub, fetch) == (CheckLevel.OK, "claude=no_record")
 
 
-def test_behind_with_an_unknown_other_still_warns(rota_home: Path, hub: Path) -> None:
-    write_agents(rota_home, "2.1.319", "0.171.0")
-    fetch = FakeFetch({CLAUDE_URL: (200, b"2.1.330"), CODEX_URL: (404, b"")})
-    assert judge(rota_home, hub, fetch) == (
-        CheckLevel.WARN,
-        "claude=behind,codex=unknown",
-    )
+def test_an_unknown_latest_is_ok_with_detail(rota_home: Path, hub: Path) -> None:
+    write_agents(rota_home, "2.1.319")
+    fetch = FakeFetch({CLAUDE_URL: OSError("offline")})
+    assert judge(rota_home, hub, fetch) == (CheckLevel.OK, "claude=unknown")
 
 
 def test_the_detail_holds_no_version_strings(rota_home: Path, hub: Path) -> None:
@@ -615,9 +582,8 @@ def test_a_refused_redirect_is_recorded_as_a_fetch_error(
         monkeypatch, urllib.error.URLError("redirect to a non-https URL")
     )
     result = latest.refresh(rota_home=rota_home, hub=hub, now=NOW)
-    assert result.agents["claude"] == AgentLatest(None, "fetch")
-    assert result.agents["codex"] == AgentLatest(None, "fetch")
-    assert [url for url, _ in opener.opened] == [CLAUDE_URL, CODEX_URL]
+    assert result.agents == {"claude": AgentLatest(None, "fetch")}
+    assert [url for url, _ in opener.opened] == [CLAUDE_URL]
 
 
 def test_an_http_error_is_still_returned_as_its_status(
@@ -681,7 +647,7 @@ def test_a_malformed_current_version_reads_as_no_record(
     state = json.loads(path.read_text(encoding="utf-8"))
     state["agents"]["claude"]["current"]["version"] = version
     path.write_text(json.dumps(state), encoding="utf-8")
-    assert latest.current_versions(rota_home) == {"claude": None, "codex": "0.171.0"}
+    assert latest.current_versions(rota_home) == {"claude": None}
 
 
 def test_a_malformed_current_version_does_not_fail_the_check(
@@ -692,10 +658,7 @@ def test_a_malformed_current_version_does_not_fail_the_check(
     state = json.loads(path.read_text(encoding="utf-8"))
     state["agents"]["claude"]["current"]["version"] = "2.1.x"
     path.write_text(json.dumps(state), encoding="utf-8")
-    assert judge(rota_home, hub, healthy()) == (
-        CheckLevel.WARN,
-        "claude=no_record,codex=behind",
-    )
+    assert judge(rota_home, hub, healthy()) == (CheckLevel.OK, "claude=no_record")
 
 
 # read1 (m-latest-read1, #611)
@@ -775,8 +738,7 @@ def test_a_hanging_open_is_recorded_as_a_fetch_error(
     finally:
         opener.release.set()
     assert elapsed < 5
-    assert result.agents["claude"] == AgentLatest(None, "fetch")
-    assert result.agents["codex"] == AgentLatest(None, "fetch")
+    assert result.agents == {"claude": AgentLatest(None, "fetch")}
 
 
 def test_an_exception_from_the_fetch_is_raised_to_the_caller(
@@ -910,7 +872,7 @@ def test_a_real_fetch_returns_status_and_body(
     assert server.connected == [("latest.example", 80)]
 
 
-# A Codex main without Claude (technical design 5.6, m-claude-retire)
+# A record an older Codex main left (technical design 5.6)
 
 SKIPPED = AgentLatest(None, "skipped")
 
@@ -923,9 +885,9 @@ def test_a_fresh_skipped_record_is_fetched_again_once_claude_returns(
     fetch = healthy()
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
     assert value == record(NOW)
-    assert fetch.calls == [(CLAUDE_URL, 10), (CODEX_URL, 10)]
+    assert fetch.calls == [(CLAUDE_URL, 10)]
 
 
-def test_check_still_judges_claude_by_default(rota_home: Path, hub: Path) -> None:
+def test_check_judges_claude(rota_home: Path, hub: Path) -> None:
     write_agents(rota_home, "2.1.319", "0.171.0")
     assert judge(rota_home, hub, healthy()) == (CheckLevel.WARN, "claude=behind")
