@@ -1,6 +1,6 @@
 ---
 name: rota-reviewer
-description: Read-only cross-review of a Codex implementation. Takes a saved diff file path and returns a P0-P3 verdict as JSON.
+description: Read-only cross-review of an implementation sub-agent's work. Takes a saved diff file path and returns a P0-P3 verdict as JSON.
 model: sonnet
 tools: Read, Grep, Glob
 ---

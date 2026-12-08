@@ -1,15 +1,15 @@
 # AGENTS.md
 
-Rules for every agent working in this repository. Codex reads this file
-automatically; Claude Code imports it through `CLAUDE.md`.
+Rules for every agent working in this repository. Claude Code imports it through
+`CLAUDE.md`.
 
 ## Project
 
 `rota` is a global CLI that lets one main agent (Claude Code) split a user
-prompt into tasks, run them through Claude and Codex sub-agents in isolated git
-worktrees, verify the results with mechanical gates, and open pull requests. No
-agent in this project merges: the user does, or the scheduled tasks on the user's
-account under the merge policy in `config/main.md`.
+prompt into tasks, run them through Claude sub-agents in isolated git worktrees,
+verify the results with mechanical gates, and open pull requests. No agent in
+this project merges: the user does, or the scheduled tasks on the user's account
+under the merge policy in `config/main.md`.
 
 This repository is the hub. It is **public**.
 
