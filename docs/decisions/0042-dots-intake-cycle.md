@@ -1,6 +1,6 @@
 # 0042. Dots 접수, Claude 검토, Dots 보고의 순환
 
-- 상태: 결정됨
+- 상태: 대체됨 (0052)
 - 날짜: 2026-12-04
 - 관련 문서: 보안 설계 8장·11장, `CLAUDE.md` Dots intake, `docs/dots/instructions.md`, `docs/dots/intake-review.md`, ADR 0020, ADR 0024, ADR 0041
 

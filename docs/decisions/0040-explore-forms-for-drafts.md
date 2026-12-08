@@ -1,6 +1,6 @@
 # 0040. 지시서 초안과 실패 조사는 orch explore의 답 형식으로 받음 (CU2)
 
-- 상태: 결정됨
+- 상태: 대체됨 (0052)
 - 날짜: 2026-12-04
 - 관련 문서: 요건 2장, 기술 설계 4.16, 실행 설계 3장, 구축 절차 4.3, `config/main.md` Role boundary·Exploration, `templates/task.md`
 - 관련 이슈: #151(CU2), #761, #762, #763
