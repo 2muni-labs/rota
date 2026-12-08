@@ -3,9 +3,9 @@ id = "<task-id>"
 title = "<English commit and pull request title>"  # printable ASCII, one line, max 72
 target = "rota"
 grade = "L2"                  # L1 | L2 | L3 | L3R (risk area)
-lane = "B"                    # B (Codex) | C (Claude) | D (interactive)
-model = "gpt-6.1-sol"
-effort = "medium"             # low | medium | high | xhigh
+lane = "C"                    # C (Claude) | D (interactive); B (Codex) is not used (ADR 0052)
+model = "sonnet"              # L1 haiku | L2 sonnet | L3 sonnet | L3R opus
+# effort = "high"             # L3 only; L1, L2 and L3R omit it
 timeout_min = 45
 modify = ["src/rota/<module>.py"]
 read = ["src/rota/**", "tests/**", "docs/design/**"]
@@ -47,7 +47,6 @@ depends_on = []
 - 작업 우선도: P2
 - 우선도 이유: <영향, 기한 또는 풀리는 작업>
 - 그 밖의 선행 조건: <설치, 측정, 결정, 수락과 그 근거, 또는 없음>
-<!-- - 초안: explore/<n>.json   (only when an rota explore --form task draft was used; once; ADR 0040) -->
 
 # Interface
 

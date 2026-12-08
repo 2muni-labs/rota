@@ -1,6 +1,6 @@
 # 0048. 접수 라벨은 `intake-reviewed`를 먼저 붙이고 `dots-intake`를 뗌
 
-- 상태: 결정됨
+- 상태: 대체됨 (0052)
 - 날짜: 2026-12-06
 - 관련 문서: `docs/dots/intake-review.md`, `docs/dots/instructions.md`, `CLAUDE.md`의 Dots intake, ADR 0042, ADR 0045
 
