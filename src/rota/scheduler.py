@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rota import gitops, store
 from rota.config import Limits
-from rota.models import Lane, Task, TaskState
+from rota.models import Task, TaskState
 from rota.taskfile import TaskSpec
 
 
@@ -234,8 +234,6 @@ def _judge(
     waiting_for = []
     if len(active) >= limits.total:
         waiting_for.append("slot:total")
-    if task.lane == Lane.B and sum(t.lane == Lane.B for t in active) >= limits.lane_b:
-        waiting_for.append("slot:B")
     if waiting_for or paused:
         return _queue(conn, task, tuple(waiting_for) + paused, now=now)
 

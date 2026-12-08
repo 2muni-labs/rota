@@ -100,7 +100,6 @@ class Limits:
     """Concurrent run limits."""
 
     total: int = 3
-    lane_b: int = 3
     lane_a: int = 2
 
 
@@ -114,9 +113,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     notify_method: str = "none"
     notify_topic: str | None = field(default=None, repr=False)
-    codex_path: Path | None = None
     claude_path: Path | None = None
-    mise_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
     disk_fail_gb: int = 2
@@ -559,13 +556,13 @@ def load_config(home: Path) -> Config:
         raise ConfigError("Unsupported terminal backend")
     limits_data = _table(data.get("limits", {}), {"total", "lane_b", "lane_a"})
     total = _positive_integer(limits_data.get("total", 3))
+    # The Codex keys of old files are still checked, then ignored (ADR 0052).
+    if "lane_b" in limits_data:
+        _positive_integer(limits_data["lane_b"])
     limits = Limits(
         total=total,
-        lane_b=_positive_integer(limits_data.get("lane_b", min(3, total))),
         lane_a=_positive_integer(limits_data.get("lane_a", 2)),
     )
-    if limits.lane_b > limits.total:
-        raise ConfigError("lane_b exceeds total")
     notify = _table(data.get("notify", {}), {"method", "topic"})
     method = notify.get("method", "none")
     if method not in ("none", "ntfy"):
@@ -622,7 +619,7 @@ def load_config(home: Path) -> Config:
         "quota",
         "out of credits",
     )
-    patterns = {"codex": defaults, "claude": defaults}
+    patterns = {"claude": defaults}
     for provider, values in patterns_data.items():
         if not isinstance(values, list) or not values:
             raise ConfigError("Usage patterns must be a nonempty list")
@@ -633,7 +630,8 @@ def load_config(home: Path) -> Config:
                 re.compile(pattern)
             except re.error as exc:
                 raise ConfigError("Invalid usage pattern") from exc
-        patterns[provider] = tuple(values)
+        if provider == "claude":
+            patterns[provider] = tuple(values)
     return Config(
         terminal_backend=backend,
         retention_days=_positive_integer(data.get("retention_days", 30)),
@@ -641,9 +639,7 @@ def load_config(home: Path) -> Config:
         limits=limits,
         notify_method=method,
         notify_topic=notify.get("topic"),
-        codex_path=agent_paths.get("codex"),
         claude_path=agent_paths.get("claude"),
-        mise_path=agent_paths.get("mise"),
         usage_limit_patterns=patterns,
         disk_warn_gb=disk_warn_gb,
         disk_fail_gb=disk_fail_gb,
