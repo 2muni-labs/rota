@@ -41,7 +41,7 @@ BRANCH = "task/feat-x"
 MAIN = "origin/main"
 TARGET = "sample"
 URL = "https://github.com/owner/sample/pull/7"
-LIMITS = Limits(total=3, lane_b=2)
+LIMITS = Limits(total=2)
 TTL = 10
 TOKEN = "gh" + "s_" + "t0ken" * 8
 SECTION = "# Previous failure (attempt 1)"
@@ -1240,7 +1240,7 @@ def test_retry_queues_without_a_slot_and_keeps_its_locks(
 ) -> None:
     add_locks(conn, TARGET, TASK, ("src/**",))
     add_task(conn, "busy", TaskState.RUNNING)
-    decision = retry(conn, paths, Limits(total=1, lane_b=1))
+    decision = retry(conn, paths, Limits(total=1))
     assert decision.state is TaskState.QUEUED
     task = task_of(conn)
     assert task.state is TaskState.QUEUED
@@ -1408,7 +1408,7 @@ def test_resume_queues_without_a_slot(
     add_task(conn, state=TaskState.BLOCKED, worktree=worktree, test_sha=test_sha)
     add_locks(conn, TARGET, TASK, ("src/**",))
     add_task(conn, "busy", TaskState.RUNNING)
-    decision = resume(conn, paths, limits=Limits(total=1, lane_b=1))
+    decision = resume(conn, paths, limits=Limits(total=1))
     assert decision.state is TaskState.QUEUED
     assert [lock.task_id for lock in list_locks(conn, TARGET)] == [TASK]
 

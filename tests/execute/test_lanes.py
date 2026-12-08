@@ -1,15 +1,15 @@
 import ast
-import json
+import inspect
 import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from rota import lanes, proxy, sandbox
+from rota import lanes, sandbox
 from rota.config import Config, Target
-from rota.lanes import base, claude, codex
-from rota.lanes.base import HubRules, LaneCommand, LaneError
+from rota.lanes import base, claude
+from rota.lanes.base import HubRules, LaneError
 from rota.models import Effort, Grade, Lane
 from rota.taskfile import TaskSpec
 
@@ -20,21 +20,16 @@ LIMIT_MESSAGE = "You’ve hit your usage limit. Upgrade to Pro or try again late
 PATTERNS = ("usage limit", "rate limit", "hit your .*limit", "quota")
 REPO = Path(__file__).resolve().parents[2]
 HUB_ENV = {"PATH": "/usr/bin", "HOME": "/h", "ROTA_HUB": str(REPO)}
-PORT = 41000
-RUN_TMPDIR = Path("/", "t", "rota-codex-run")
-SANDBOX = codex.CodexSandbox(port=PORT, tmpdir=RUN_TMPDIR)
-PROXY_VALUE = "http://127.0.0.1:41000"
-PROXY_ENV = {name: PROXY_VALUE for name in proxy.PROXY_VARS}
 
 
-def make_spec(lane: Lane = Lane.B, **overrides: object) -> TaskSpec:
+def make_spec(lane: Lane = Lane.C, **overrides: object) -> TaskSpec:
     values: dict[str, object] = {
         "id": "feat-x",
         "title": "Add the feature",
         "target": "sample",
         "grade": Grade.L3,
         "lane": lane,
-        "model": "gpt-6.1-sol" if lane is Lane.B else "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-5",
         "effort": Effort.HIGH,
         "timeout_min": 45,
         "modify": ("src/**",),
@@ -64,9 +59,8 @@ def make_target(**overrides: object) -> Target:
 @pytest.fixture
 def agents(tmp_path: Path) -> Config:
     return Config(
-        codex_path=tmp_path / "bin" / "codex",
         claude_path=tmp_path / "bin" / "claude",
-        usage_limit_patterns={"codex": PATTERNS, "claude": PATTERNS},
+        usage_limit_patterns={"claude": PATTERNS},
     )
 
 
@@ -74,7 +68,6 @@ def build(
     spec: TaskSpec,
     config: Config,
     environ: dict[str, str] | None = None,
-    codex_sandbox: codex.CodexSandbox | None = SANDBOX,
 ):
     return lanes.build_command(
         spec=spec,
@@ -84,171 +77,7 @@ def build(
         config=config,
         environ=environ if environ is not None else HUB_ENV,
         log_label=LOG_LABEL,
-        codex_sandbox=codex_sandbox,
     )
-
-
-def inner_codex_argv(config: Config, effort: str = "high") -> list[str]:
-    return [
-        str(config.codex_path),
-        "exec",
-        "--json",
-        "--disable",
-        "hooks",
-        "--disable",
-        "plugins",
-        "-C",
-        str(Path("/", "w", "feat-x")),
-        "-m",
-        "gpt-6.1-sol",
-        "-c",
-        f"model_reasoning_effort={effort}",
-        "--sandbox",
-        "danger-full-access",
-        "-",
-    ]
-
-
-# Lane B command
-
-
-def test_lane_b_command_is_exact(agents: Config) -> None:
-    command = build(make_spec(), agents)
-    assert isinstance(command, LaneCommand)
-    assert command.provider == "codex"
-    assert command.argv == tuple(
-        sandbox.wrap_codex(
-            inner_codex_argv(agents),
-            executable=sandbox.SANDBOX_EXEC,
-            worktree=Path("/", "w", "feat-x"),
-            tmpdir=RUN_TMPDIR,
-            home=Path("/h"),
-            codex_home=Path("/h/.codex"),
-            port=PORT,
-        )
-    )
-    assert command.cwd == Path("/", "w", "feat-x")
-
-
-def test_lane_b_runs_codex_without_its_own_sandbox_under_the_profile(
-    agents: Config,
-) -> None:
-    argv = build(make_spec(), agents).argv
-    assert argv[:2] == (sandbox.SANDBOX_EXEC, "-p")
-    assert argv[2] == sandbox.codex_profile(port=PORT, codex_home=Path("/h/.codex"))
-    assert argv[argv.index("--sandbox") + 1] == "danger-full-access"
-    assert "workspace-write" not in argv
-    assert "read-only" not in argv
-    assert "-o" not in argv
-
-
-def test_lane_b_needs_the_proxy_sandbox(agents: Config) -> None:
-    with pytest.raises(LaneError):
-        build(make_spec(), agents, codex_sandbox=None)
-
-
-def test_lane_c_ignores_the_proxy_sandbox(agents: Config) -> None:
-    assert build(make_spec(Lane.C), agents) == build(
-        make_spec(Lane.C), agents, codex_sandbox=None
-    )
-
-
-def test_lane_b_sets_the_run_tmpdir_and_the_six_proxy_variables(
-    agents: Config,
-) -> None:
-    environ = {**HUB_ENV, "TMPDIR": "/var/old", "HTTPS_PROXY": "http://evil:1"}
-    env = build(make_spec(), agents, environ).env
-    assert env == {
-        "PATH": "/usr/bin",
-        "HOME": "/h",
-        "TMPDIR": str(RUN_TMPDIR),
-        **PROXY_ENV,
-    }
-
-
-def test_lane_b_uses_the_fake_sandbox_exec_in_fake_mode(
-    agents: Config, tmp_path: Path
-) -> None:
-    environ = {
-        **HUB_ENV,
-        "ROTA_FAKE_AGENTS": "1",
-        "ROTA_FAKE_SANDBOX_EXEC": "/fake/sandbox-exec",
-        "ROTA_HUB": str(REPO),
-    }
-    argv = build(make_spec(), agents, environ).argv
-    assert argv[0] == "/fake/sandbox-exec"
-    assert str(REPO / "tests" / "fake_agents" / "codex") in argv
-
-
-def test_lane_b_refuses_a_port_the_profile_refuses(agents: Config) -> None:
-    bad = codex.CodexSandbox(port=0, tmpdir=RUN_TMPDIR)
-    with pytest.raises(LaneError):
-        build(make_spec(), agents, codex_sandbox=bad)
-
-
-def test_lane_b_passes_the_home_codex_directory_to_the_profile(
-    agents: Config,
-) -> None:
-    environ = {**HUB_ENV, "CODEX_HOME": "/h/.codex"}
-    argv = build(make_spec(), agents, environ).argv
-    assert argv[2] == sandbox.codex_profile(port=PORT, codex_home=Path("/h/.codex"))
-
-
-@pytest.mark.parametrize("codex_home", ["/h/codex", "/other/.codex", "/h"])
-def test_lane_b_refuses_another_codex_home(agents: Config, codex_home: str) -> None:
-    with pytest.raises(LaneError):
-        build(make_spec(), agents, {**HUB_ENV, "CODEX_HOME": codex_home})
-
-
-@pytest.mark.parametrize("home", [None, "", "h", "./h"])
-def test_lane_b_needs_an_absolute_home(agents: Config, home: str | None) -> None:
-    environ = {"PATH": "/usr/bin", "ROTA_HUB": str(REPO)}
-    if home is not None:
-        environ["HOME"] = home
-    with pytest.raises(LaneError):
-        build(make_spec(), agents, environ)
-
-
-# codex_home
-
-
-def test_codex_home_is_home_dot_codex() -> None:
-    assert codex.codex_home({"HOME": "/h"}) == Path("/h/.codex")
-
-
-def test_codex_home_accepts_the_same_directory_by_another_name(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    (home / ".codex").mkdir(parents=True)
-    link = tmp_path / "link"
-    link.symlink_to(home / ".codex")
-    environ = {"HOME": str(home), "CODEX_HOME": str(link)}
-    assert codex.codex_home(environ) == home / ".codex"
-
-
-@pytest.mark.parametrize(
-    "environ",
-    [
-        {},
-        {"HOME": ""},
-        {"HOME": "rel"},
-        {"HOME": "/h", "CODEX_HOME": "/h/codex"},
-        {"HOME": "/h", "CODEX_HOME": "/x/.codex"},
-    ],
-)
-def test_codex_home_refuses(environ: dict[str, str]) -> None:
-    with pytest.raises(LaneError):
-        codex.codex_home(environ)
-
-
-def test_lane_b_never_adds_writable_directories(agents: Config) -> None:
-    argv = build(make_spec(), agents).argv
-    assert "--add-dir" not in argv
-    assert not any("dangerously" in arg for arg in argv)
-
-
-def test_lane_b_requires_an_effort(agents: Config) -> None:
-    with pytest.raises(LaneError):
-        build(make_spec(effort=None), agents)
 
 
 # Lane C command
@@ -365,28 +194,39 @@ def test_lane_c_refuses_a_test_command_that_breaks_the_tool_list(
 # Lanes without an adapter
 
 
-def test_lane_d_has_no_command(agents: Config) -> None:
-    with pytest.raises(LaneError):
-        build(make_spec(Lane.D), agents)
+@pytest.mark.parametrize("lane", [Lane.B, Lane.D])
+def test_lanes_other_than_c_have_no_command(agents: Config, lane: Lane) -> None:
+    # Lane B lost its adapter with the Codex lane (ADR 0052).
+    with pytest.raises(LaneError, match=f"Unsupported lane: {lane}"):
+        build(make_spec(lane), agents)
 
 
-def test_lane_d_has_no_limit_check(agents: Config, tmp_path: Path) -> None:
+@pytest.mark.parametrize("lane", [Lane.B, Lane.D])
+def test_lanes_other_than_c_have_no_limit_check(
+    agents: Config, tmp_path: Path, lane: Lane
+) -> None:
     log = tmp_path / "x.log"
     log.write_text("", encoding="utf-8")
     with pytest.raises(LaneError):
-        lanes.hit_usage_limit(
-            Lane.D, log, spec_text=SPEC_TEXT, config=agents, environ={}
-        )
+        lanes.hit_usage_limit(lane, log, spec_text=SPEC_TEXT, config=agents, environ={})
+
+
+def test_the_codex_lane_is_gone() -> None:
+    import importlib.util
+
+    assert importlib.util.find_spec("rota.lanes.codex") is None
+    assert importlib.util.find_spec("rota.proxy") is None
+    assert "codex_sandbox" not in inspect.signature(lanes.build_command).parameters
+    for name in ("codex_profile", "wrap_codex", "CODEX_TLS_SERVICES"):
+        assert not hasattr(sandbox, name)
+    # The gate profile still refuses reads of the Codex home.
+    assert '(param "HOME") "/.codex"' in sandbox.PROFILE
 
 
 # Environment
 
 
-@pytest.mark.parametrize("lane", [Lane.B, Lane.C])
-def test_tokens_and_unrelated_variables_do_not_reach_the_agent(
-    agents: Config, lane: Lane
-) -> None:
-    extra = {"TMPDIR": str(RUN_TMPDIR), **PROXY_ENV} if lane is Lane.B else {}
+def test_tokens_and_unrelated_variables_do_not_reach_the_agent(agents: Config) -> None:
     environ = {
         "PATH": "/usr/bin",
         "HOME": "/h",
@@ -399,9 +239,9 @@ def test_tokens_and_unrelated_variables_do_not_reach_the_agent(
         "VIRTUAL_ENV": "/venv",
         "UNRELATED": "x",
     }
-    env = build(make_spec(lane), agents, environ).env
+    env = build(make_spec(), agents, environ).env
     assert "secret" not in env.values()
-    assert env == {"PATH": "/usr/bin", "HOME": "/h", **extra}
+    assert env == {"PATH": "/usr/bin", "HOME": "/h"}
 
 
 def test_child_env_keeps_what_the_clis_need() -> None:
@@ -470,7 +310,7 @@ def write_hub(root: Path, rules: str | None, schema: str | None) -> Path:
     return root
 
 
-@pytest.mark.parametrize("lane", [Lane.B, Lane.C])
+@pytest.mark.parametrize("lane", [Lane.C])
 def test_prompt_is_the_spec_the_common_rules_and_the_hub_files(
     agents: Config, lane: Lane
 ) -> None:
@@ -480,7 +320,7 @@ def test_prompt_is_the_spec_the_common_rules_and_the_hub_files(
     assert prompt == expected_prompt(rules, schema)
 
 
-@pytest.mark.parametrize("lane", [Lane.B, Lane.C])
+@pytest.mark.parametrize("lane", [Lane.C])
 def test_prompt_keeps_the_hub_files_byte_for_byte(
     agents: Config, lane: Lane, tmp_path: Path
 ) -> None:
@@ -564,7 +404,7 @@ def test_load_hub_rules_refuses_a_directory_or_bad_bytes(
         base.load_hub_rules({"ROTA_HUB": str(hub)})
 
 
-@pytest.mark.parametrize("lane", [Lane.B, Lane.C])
+@pytest.mark.parametrize("lane", [Lane.C])
 @pytest.mark.parametrize("hub", [None, "relative", "missing"])
 def test_lanes_refuse_to_build_without_the_hub_files(
     agents: Config, lane: Lane, hub: str | None, tmp_path: Path
@@ -578,7 +418,7 @@ def test_lanes_refuse_to_build_without_the_hub_files(
         build(make_spec(lane), agents, environ)
 
 
-@pytest.mark.parametrize("lane", [Lane.B, Lane.C])
+@pytest.mark.parametrize("lane", [Lane.C])
 def test_the_hub_does_not_reach_the_agent_environment(
     agents: Config, lane: Lane
 ) -> None:
@@ -651,254 +491,18 @@ def test_tail_ignores_the_echoed_spec_and_old_lines() -> None:
 
 
 def test_patterns_for_a_provider(agents: Config) -> None:
-    assert base.patterns_for(agents, "codex") == PATTERNS
+    assert base.patterns_for(agents, "claude") == PATTERNS
+    assert base.patterns_for(agents, "codex") == ()
     assert base.patterns_for(agents, "other") == ()
 
 
-# Codex structured errors
-
-
-def jsonl(*events: dict[str, object]) -> str:
-    return "".join(json.dumps(event) + "\n" for event in events)
-
-
-def started(thread: str = THREAD) -> dict[str, object]:
-    return {"type": "thread.started", "thread_id": thread}
-
-
-def failed(message: str) -> list[dict[str, object]]:
-    return [
-        {"type": "turn.started"},
-        {"type": "error", "message": message},
-        {"type": "turn.failed", "error": {"message": message}},
-    ]
-
-
-def task_complete(info: object = None, message: str = "m") -> dict[str, object]:
-    error = None if info is None else {"message": message, "codex_error_info": info}
-    return {
-        "timestamp": "2026-11-04T05:20:33.098Z",
-        "ordinal": 11,
-        "type": "event_msg",
-        "payload": {"type": "task_complete", "turn_id": "t", "error": error},
-    }
-
-
-def write_rollout(codex_home: Path, *events: dict[str, object]) -> Path:
-    day = codex_home / "sessions" / "2026" / "11" / "04"
-    day.mkdir(parents=True, exist_ok=True)
-    path = day / f"rollout-2026-11-04T14-20-33-{THREAD}.jsonl"
-    path.write_text(jsonl(*events), encoding="utf-8")
-    return path
-
-
-def test_thread_id_comes_from_the_first_started_event() -> None:
-    log = "Reading additional input from stdin...\n" + jsonl(
-        started(), started("ffffffff")
-    )
-    assert codex.thread_id_from_log(log) == THREAD
-
-
-@pytest.mark.parametrize(
-    "log",
-    [
-        "",
-        "not json\n",
-        jsonl({"type": "turn.started"}),
-        jsonl({"type": "thread.started"}),
-        jsonl({"type": "thread.started", "thread_id": 5}),
-        jsonl({"type": "thread.started", "thread_id": "../../etc/passwd"}),
-        jsonl({"type": "thread.started", "thread_id": "*"}),
-        "[1, 2]\n",
-    ],
-)
-def test_no_usable_thread_id(log: str) -> None:
-    assert codex.thread_id_from_log(log) is None
-
-
-def test_usage_limit_error_is_structured(tmp_path: Path) -> None:
-    write_rollout(tmp_path, task_complete("usage_limit_exceeded"))
-    assert codex.structured_limit(jsonl(started()), tmp_path) is True
-
-
-@pytest.mark.parametrize(
-    "info",
-    [
-        "internal_server_error",
-        {"response_too_many_failed_attempts": {"http_status_code": 429}},
-    ],
-)
-def test_other_known_errors_are_not_limits(tmp_path: Path, info: object) -> None:
-    write_rollout(tmp_path, task_complete(info))
-    assert codex.structured_limit(jsonl(started()), tmp_path) is False
-
-
-def test_the_last_turn_decides(tmp_path: Path) -> None:
-    write_rollout(
-        tmp_path,
-        task_complete("internal_server_error"),
-        task_complete("usage_limit_exceeded"),
-    )
-    assert codex.structured_limit(jsonl(started()), tmp_path) is True
-    write_rollout(
-        tmp_path,
-        task_complete("usage_limit_exceeded"),
-        task_complete("internal_server_error"),
-    )
-    assert codex.structured_limit(jsonl(started()), tmp_path) is False
-
-
-@pytest.mark.parametrize(
-    "events",
-    [
-        [],
-        [task_complete()],
-        [task_complete("other")],
-        [{"type": "event_msg", "payload": {"type": "task_started"}}],
-        [{"type": "event_msg", "payload": "x"}],
-        [{"type": "event_msg", "payload": {"type": "task_complete", "error": "x"}}],
-    ],
-)
-def test_rollout_that_cannot_tell_gives_none(
-    tmp_path: Path, events: list[dict[str, object]]
-) -> None:
-    write_rollout(tmp_path, *events)
-    assert codex.structured_limit(jsonl(started()), tmp_path) is None
-
-
-def test_missing_rollout_or_thread_gives_none(tmp_path: Path) -> None:
-    assert codex.structured_limit(jsonl(started()), tmp_path) is None
-    write_rollout(tmp_path, task_complete("usage_limit_exceeded"))
-    assert codex.structured_limit("", tmp_path) is None
-
-
-def test_broken_rollout_lines_are_skipped(tmp_path: Path) -> None:
-    path = write_rollout(tmp_path, task_complete("usage_limit_exceeded"))
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write("{broken\n[1]\n")
-    assert codex.structured_limit(jsonl(started()), tmp_path) is True
-
-
-def test_rollout_with_invalid_utf8_gives_a_verdict_or_none(tmp_path: Path) -> None:
-    path = write_rollout(tmp_path)
-    path.write_bytes(b"\xff\xfe\n")
-    assert codex.structured_limit(jsonl(started()), tmp_path) is None
-
-
-# Codex judgment with its fallback
+# Claude judgment
 
 
 def write_log(tmp_path: Path, text: str) -> Path:
-    path = tmp_path / "feat-x.log"
+    path = tmp_path / "run.log"
     path.write_text(text, encoding="utf-8")
     return path
-
-
-def judge(tmp_path: Path, text: str, home: Path | None = None) -> bool:
-    return codex.hit_usage_limit(
-        write_log(tmp_path, text),
-        patterns=PATTERNS,
-        environ={"CODEX_HOME": str(home if home is not None else tmp_path / "ch")},
-    )
-
-
-def test_structured_limit_wins_over_the_message(tmp_path: Path) -> None:
-    home = tmp_path / "ch"
-    write_rollout(home, task_complete("usage_limit_exceeded"))
-    assert judge(tmp_path, jsonl(started(), *failed("Something odd")), home) is True
-
-
-def test_structured_non_limit_wins_over_the_message(tmp_path: Path) -> None:
-    home = tmp_path / "ch"
-    write_rollout(home, task_complete("internal_server_error"))
-    assert judge(tmp_path, jsonl(started(), *failed("usage limit")), home) is False
-
-
-def test_other_error_falls_back_to_the_message(tmp_path: Path) -> None:
-    home = tmp_path / "ch"
-    write_rollout(home, task_complete("other"))
-    log = jsonl(started(), *failed("stream disconnected: usage limit reached"))
-    assert judge(tmp_path, log, home) is True
-
-
-def test_missing_rollout_falls_back_to_error_and_turn_failed_messages(
-    tmp_path: Path,
-) -> None:
-    assert judge(tmp_path, jsonl(started(), *failed(LIMIT_MESSAGE))) is True
-    only_error = jsonl(started(), {"type": "error", "message": LIMIT_MESSAGE})
-    assert judge(tmp_path, only_error) is True
-    only_failed = jsonl(
-        started(), {"type": "turn.failed", "error": {"message": LIMIT_MESSAGE}}
-    )
-    assert judge(tmp_path, only_failed) is True
-
-
-def test_agent_text_and_tool_output_never_count(tmp_path: Path) -> None:
-    log = jsonl(
-        started(),
-        {
-            "type": "item.completed",
-            "item": {"type": "agent_message", "text": "usage limit quota rate limit"},
-        },
-        {
-            "type": "item.completed",
-            "item": {"type": "command_execution", "aggregated_output": "quota"},
-        },
-        {"type": "turn.completed", "usage": {}},
-    )
-    assert judge(tmp_path, log) is False
-
-
-def test_non_json_tail_lines_count(tmp_path: Path) -> None:
-    log = "Reading additional input from stdin...\nERROR: " + LIMIT_MESSAGE + "\n"
-    assert judge(tmp_path, log) is True
-
-
-def test_old_non_json_lines_do_not_count(tmp_path: Path) -> None:
-    log = "quota\n" + "line\n" * base.LOG_TAIL_LINES
-    assert judge(tmp_path, log) is False
-
-
-def test_old_error_events_still_count(tmp_path: Path) -> None:
-    log = jsonl(started(), *failed(LIMIT_MESSAGE)) + "line\n" * 50
-    assert judge(tmp_path, log) is True
-
-
-def test_malformed_events_do_not_crash(tmp_path: Path) -> None:
-    log = jsonl(
-        {"type": "error"},
-        {"type": "error", "message": 5},
-        {"type": "turn.failed"},
-        {"type": "turn.failed", "error": "x"},
-        {"type": "turn.failed", "error": {"message": None}},
-    )
-    assert judge(tmp_path, log) is False
-
-
-def test_missing_log_is_not_a_limit(tmp_path: Path) -> None:
-    assert (
-        codex.hit_usage_limit(
-            tmp_path / "none.log", patterns=PATTERNS, environ={"HOME": str(tmp_path)}
-        )
-        is False
-    )
-
-
-def test_codex_home_defaults_to_the_home_directory(tmp_path: Path) -> None:
-    write_rollout(tmp_path / ".codex", task_complete("usage_limit_exceeded"))
-    log = write_log(tmp_path, jsonl(started()))
-    assert (
-        codex.hit_usage_limit(log, patterns=(), environ={"HOME": str(tmp_path)}) is True
-    )
-
-
-def test_log_with_invalid_utf8_still_gets_judged(tmp_path: Path) -> None:
-    path = tmp_path / "x.log"
-    path.write_bytes(b"\xff\xfe\n" + LIMIT_MESSAGE.encode() + b"\n")
-    assert codex.hit_usage_limit(path, patterns=PATTERNS, environ={}) is True
-
-
-# Claude judgment
 
 
 def test_claude_finds_a_limit_at_the_end_of_the_log(tmp_path: Path) -> None:
@@ -920,21 +524,19 @@ def test_claude_missing_log_is_not_a_limit(tmp_path: Path) -> None:
 # Routing
 
 
-def test_router_uses_each_provider_s_patterns(tmp_path: Path) -> None:
-    config = Config(
-        usage_limit_patterns={"codex": ("only-codex",), "claude": ("only-claude",)}
-    )
-    log = write_log(tmp_path, "only-claude\n")
-    args = {"spec_text": "", "config": config, "environ": {"CODEX_HOME": str(tmp_path)}}
+def test_router_uses_the_claude_patterns(tmp_path: Path) -> None:
+    config = Config(usage_limit_patterns={"claude": ("only-claude",)})
+    log = tmp_path / "run.log"
+    log.write_text("only-claude\n", encoding="utf-8")
+    args = {"spec_text": "", "config": config, "environ": {}}
     assert lanes.hit_usage_limit(Lane.C, log, **args) is True
-    assert lanes.hit_usage_limit(Lane.B, log, **args) is False
 
 
 # Conventions
 
 
 @pytest.mark.parametrize(
-    "module", [lanes, base, codex, claude], ids=lambda module: module.__name__
+    "module", [lanes, base, claude], ids=lambda module: module.__name__
 )
 def test_modules_import_only_the_standard_library_and_rota(module: object) -> None:
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))  # type: ignore[attr-defined]
@@ -947,362 +549,3 @@ def test_modules_import_only_the_standard_library_and_rota(module: object) -> No
             imported.add(node.module.split(".")[0])
     assert imported - {"rota"} <= sys.stdlib_module_names
     assert "subprocess" not in imported
-
-
-# Codex review command (m12-review-core, m-codex-review-sandbox)
-
-REVIEW_OUT = Path("/", "o", "logs", "review", "feat-x.1.out")
-REVIEW_ENV = {"PATH": "/usr/bin", "HOME": "/h"}
-
-
-def build_review(
-    config: Config,
-    environ: dict[str, str] | None = None,
-    effort: str = "high",
-    run_sandbox: codex.CodexSandbox = SANDBOX,
-    output_path: Path = REVIEW_OUT,
-) -> LaneCommand:
-    return codex.build_review_command(
-        worktree=Path("/", "w", "feat-x"),
-        prompt="Review this.\n",
-        output_path=output_path,
-        model="gpt-6.1-sol",
-        effort=effort,
-        config=config,
-        environ=environ if environ is not None else REVIEW_ENV,
-        run_sandbox=run_sandbox,
-    )
-
-
-def inner_review_argv(config: Config) -> list[str]:
-    return [
-        str(config.codex_path),
-        "exec",
-        "--json",
-        "--disable",
-        "hooks",
-        "--disable",
-        "plugins",
-        "-C",
-        str(Path("/", "w", "feat-x")),
-        "-m",
-        "gpt-6.1-sol",
-        "-c",
-        "model_reasoning_effort=high",
-        "--sandbox",
-        "danger-full-access",
-        "-o",
-        str(REVIEW_OUT),
-        "-",
-    ]
-
-
-def test_review_command_is_exact(agents: Config) -> None:
-    command = build_review(agents)
-    assert command.provider == "codex"
-    assert command.argv == tuple(
-        sandbox.wrap_codex(
-            inner_review_argv(agents),
-            executable=sandbox.SANDBOX_EXEC,
-            worktree=Path("/", "w", "feat-x"),
-            tmpdir=RUN_TMPDIR,
-            home=Path("/h"),
-            codex_home=Path("/h/.codex"),
-            port=PORT,
-            output=REVIEW_OUT,
-        )
-    )
-    assert command.cwd == Path("/", "w", "feat-x")
-    assert command.stdin_text == "Review this.\n"
-    assert "Review this." not in " ".join(command.argv)
-
-
-def test_review_command_runs_under_the_review_profile(agents: Config) -> None:
-    argv = build_review(agents).argv
-    assert argv[:2] == (sandbox.SANDBOX_EXEC, "-p")
-    assert argv[2] == sandbox.codex_profile(
-        port=PORT, codex_home=Path("/h/.codex"), output=REVIEW_OUT
-    )
-    assert argv[2] != sandbox.codex_profile(port=PORT, codex_home=Path("/h/.codex"))
-    assert argv[argv.index("--sandbox") + 1] == "danger-full-access"
-    assert argv[argv.index("-o") + 1] == str(REVIEW_OUT)
-
-
-def test_review_command_never_writes_outside_its_output(agents: Config) -> None:
-    argv = build_review(agents).argv
-    assert "workspace-write" not in argv
-    assert "read-only" not in argv
-    assert "--add-dir" not in argv
-    assert "--output-schema" not in argv
-    assert f'(literal "{REVIEW_OUT}")' in argv[2]
-
-
-@pytest.mark.parametrize("effort", ["", "max", "HIGH"])
-def test_review_command_refuses_an_unknown_effort(agents: Config, effort: str) -> None:
-    with pytest.raises(LaneError):
-        build_review(agents, effort=effort)
-
-
-def test_review_command_passes_only_the_allowed_environment(agents: Config) -> None:
-    environ = {
-        "PATH": "/usr/bin",
-        "HOME": "/h",
-        "CODEX_HOME": "/h/.codex",
-        "TMPDIR": "/var/old",
-        "HTTPS_PROXY": "http://evil:1",
-        "GH_TOKEN": "x",
-        "GITHUB_TOKEN": "y",
-        "OPENAI_API_KEY": "z",
-    }
-    assert dict(build_review(agents, environ).env) == {
-        "PATH": "/usr/bin",
-        "HOME": "/h",
-        "CODEX_HOME": "/h/.codex",
-        "TMPDIR": str(RUN_TMPDIR),
-        **PROXY_ENV,
-    }
-
-
-def test_review_command_uses_the_fake_agent_in_fake_mode(
-    agents: Config, tmp_path: Path
-) -> None:
-    environ = {
-        "PATH": "/usr/bin",
-        "HOME": "/h",
-        "ROTA_FAKE_AGENTS": "1",
-        "ROTA_FAKE_SANDBOX_EXEC": "/fake/sandbox-exec",
-        "ROTA_HUB": str(tmp_path),
-    }
-    argv = build_review(agents, environ).argv
-    assert argv[0] == "/fake/sandbox-exec"
-    assert str(tmp_path / "tests" / "fake_agents" / "codex") in argv
-
-
-@pytest.mark.parametrize("codex_home", ["/h/codex", "/other/.codex"])
-def test_review_command_refuses_another_codex_home(
-    agents: Config, codex_home: str
-) -> None:
-    with pytest.raises(LaneError):
-        build_review(agents, {**REVIEW_ENV, "CODEX_HOME": codex_home})
-
-
-@pytest.mark.parametrize("home", [None, "h"])
-def test_review_command_needs_an_absolute_home(
-    agents: Config, home: str | None
-) -> None:
-    environ = {"PATH": "/usr/bin"}
-    if home is not None:
-        environ["HOME"] = home
-    with pytest.raises(LaneError):
-        build_review(agents, environ)
-
-
-def test_review_command_refuses_a_port_the_profile_refuses(agents: Config) -> None:
-    with pytest.raises(LaneError):
-        build_review(agents, run_sandbox=codex.CodexSandbox(port=0, tmpdir=RUN_TMPDIR))
-
-
-def test_review_command_refuses_an_output_the_profile_refuses(
-    agents: Config, tmp_path: Path
-) -> None:
-    with pytest.raises(LaneError):
-        build_review(agents, output_path=tmp_path)
-    with pytest.raises(LaneError):
-        build_review(agents, output_path=Path("/", "o", 'bad"name.out'))
-
-
-# Isolation from the user's Codex hooks and plugin MCP servers
-
-
-def test_isolation_arguments_are_the_measured_ones() -> None:
-    """Measured on codex-cli 0.160.0: these two flags remove hooks and plugin MCP.
-
-    An unknown feature name is not rejected, so a typo would silently do nothing.
-    """
-    assert codex.ISOLATION_ARGS == ("--disable", "hooks", "--disable", "plugins")
-
-
-def test_both_codex_commands_carry_the_isolation_arguments(agents: Config) -> None:
-    for argv in (build(make_spec(), agents).argv, build_review(agents).argv):
-        start = argv.index("--json") + 1
-        assert argv[start : start + 4] == codex.ISOLATION_ARGS
-
-
-# Command events (ADR 0016, ADR 0028)
-
-
-def event(kind: str, item_type: str = "command_execution", **item: object) -> str:
-    return json.dumps({"type": kind, "item": {"type": item_type, **item}})
-
-
-def test_command_events_count_completed_command_items() -> None:
-    log = "\n".join(
-        [
-            json.dumps({"type": "thread.started", "thread_id": THREAD}),
-            event("item.started", status="in_progress"),
-            event("item.completed", status="completed", exit_code=0),
-            event("item.started", status="in_progress"),
-            event("item.completed", status="failed", exit_code=1),
-            event("item.completed", "agent_message", text="done"),
-            "not json",
-            "[1, 2]",
-            json.dumps({"type": "item.completed", "item": "command_execution"}),
-            json.dumps({"type": "item.completed"}),
-            json.dumps({"type": "turn.completed"}),
-        ]
-    )
-    assert codex.command_events(log) == 2
-
-
-@pytest.mark.parametrize(
-    "log",
-    [
-        "",
-        "plain text only\n",
-        json.dumps({"type": "item.started", "item": {"type": "command_execution"}}),
-        json.dumps({"type": "item.completed", "item": {"type": "agent_message"}}),
-    ],
-)
-def test_command_events_are_zero_without_a_completed_command(log: str) -> None:
-    assert codex.command_events(log) == 0
-
-
-# Fake proxy listener
-
-
-def test_no_fake_listener_outside_fake_mode() -> None:
-    assert codex.fake_proxy_listener({}) is None
-    assert codex.fake_proxy_listener({"ROTA_FAKE_AGENTS": "0"}) is None
-    assert codex.fake_proxy_listener({"ROTA_FAKE_PROXY": "deny"}) is None
-
-
-def fake_proxy(
-    tmp_path: Path, mode: str | None, *, ready: Path | None = None
-) -> proxy.AllowlistProxy:
-    environ = {"ROTA_FAKE_AGENTS": "1"}
-    if mode is not None:
-        environ[codex.FAKE_PROXY_ENV] = mode
-    if ready is not None:
-        environ[codex.FAKE_READY_ENV] = str(ready)
-    factory = codex.fake_proxy_listener(environ)
-    assert factory is not None
-    return proxy.AllowlistProxy(
-        ["chatgpt.com"], tmp_path / "proxy.log", listener_factory=factory
-    )
-
-
-def wait_for(cond, timeout: float = 3.0) -> bool:  # type: ignore[no-untyped-def]
-    import time
-
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.02)
-    return cond()
-
-
-@pytest.mark.parametrize("mode", [None, ""])
-def test_the_default_fake_listener_keeps_the_proxy_alive(
-    tmp_path: Path, mode: str | None
-) -> None:
-    import time
-
-    px = fake_proxy(tmp_path, mode)
-    try:
-        assert px.start() == codex.FAKE_PROXY_PORT
-        time.sleep(0.5)
-        assert px.alive() is True
-        assert px.events() == ()
-    finally:
-        px.stop()
-    assert px.alive() is False
-
-
-@pytest.mark.parametrize("mode", ["fail", "unknown"])
-def test_the_failing_fake_listener_stops_the_start(tmp_path: Path, mode: str) -> None:
-    px = fake_proxy(tmp_path, mode)
-    with pytest.raises(proxy.ProxyError):
-        px.start()
-    px.stop()
-
-
-def test_the_dying_fake_listener_ends_the_proxy(tmp_path: Path) -> None:
-    px = fake_proxy(tmp_path, "die")
-    try:
-        px.start()
-        assert wait_for(lambda: not px.alive())
-    finally:
-        px.stop()
-
-
-def test_the_ready_env_name_matches_the_fake_agent() -> None:
-    assert codex.FAKE_READY_ENV == "ROTA_FAKE_READY"
-
-
-def test_the_dying_fake_listener_waits_for_the_ready_file(tmp_path: Path) -> None:
-    import time
-
-    ready = tmp_path / "ready"
-    px = fake_proxy(tmp_path, "die", ready=ready)
-    try:
-        px.start()
-        time.sleep(1.0)
-        assert px.alive() is True
-        ready.write_text("ready\n", encoding="utf-8")
-        assert wait_for(lambda: not px.alive())
-    finally:
-        px.stop()
-    assert px.alive() is False
-
-
-@pytest.mark.parametrize("mode", ["", "deny"])
-def test_a_ready_file_does_not_stop_other_fake_listeners(
-    tmp_path: Path, mode: str
-) -> None:
-    import time
-
-    ready = tmp_path / "ready"
-    ready.write_text("ready\n", encoding="utf-8")
-    px = fake_proxy(tmp_path, mode, ready=ready)
-    try:
-        px.start()
-        time.sleep(0.5)
-        assert px.alive() is True
-    finally:
-        px.stop()
-
-
-def test_an_empty_ready_env_keeps_the_timed_die(tmp_path: Path) -> None:
-    environ = {
-        "ROTA_FAKE_AGENTS": "1",
-        codex.FAKE_PROXY_ENV: "die",
-        codex.FAKE_READY_ENV: "",
-    }
-    factory = codex.fake_proxy_listener(environ)
-    assert factory is not None
-    px = proxy.AllowlistProxy(
-        ["chatgpt.com"], tmp_path / "proxy.log", listener_factory=factory
-    )
-    try:
-        px.start()
-        assert wait_for(lambda: not px.alive())
-    finally:
-        px.stop()
-
-
-def test_the_denying_fake_listener_makes_one_denial(tmp_path: Path) -> None:
-    px = fake_proxy(tmp_path, "deny")
-    try:
-        px.start()
-        assert wait_for(lambda: len(px.denials()) == 1)
-        denial = px.denials()[0]
-        assert (denial.host, denial.port, denial.reason) == (
-            "denied.invalid",
-            443,
-            "host",
-        )
-        assert px.alive() is True
-    finally:
-        px.stop()
-    assert codex.FAKE_DENIED_REQUEST == b"CONNECT denied.invalid:443 HTTP/1.1\r\n\r\n"

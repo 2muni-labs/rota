@@ -473,16 +473,15 @@ def test_missing_config_means_design_defaults(tmp_path: Path) -> None:
     assert config.terminal_backend == "tmux"
     assert config.retention_days == 30
     assert config.reservation_ttl_min == 10
-    assert config.limits == Limits(total=3, lane_b=3, lane_a=2)
+    assert config.limits == Limits(total=3, lane_a=2)
     assert config.notify_method == "none"
     assert config.notify_topic is None
-    assert config.codex_path is None
     assert config.claude_path is None
 
 
-def test_default_usage_limit_patterns_cover_both_providers(tmp_path: Path) -> None:
+def test_default_usage_limit_patterns_cover_claude(tmp_path: Path) -> None:
     patterns = load_config(tmp_path).usage_limit_patterns
-    assert set(patterns) == {"codex", "claude"}
+    assert set(patterns) == {"claude"}
     for provider in patterns:
         assert isinstance(patterns[provider], tuple)
         assert patterns[provider]
@@ -516,39 +515,73 @@ codex = "~/bin/codex"
 claude = "/opt/claude"
 
 [usage_limit_patterns]
-codex = ["limit one", "limit two"]
+claude = ["limit one", "limit two"]
 """,
     )
     config = load_config(tmp_path)
     assert config.retention_days == 7
     assert config.reservation_ttl_min == 5
-    assert config.limits == Limits(total=4, lane_b=1, lane_a=3)
+    assert config.limits == Limits(total=4, lane_a=3)
     assert config.notify_method == "ntfy"
     assert config.notify_topic == "hard-to-guess-topic_0001"
-    assert config.codex_path == Path("/fake/home/bin/codex")
     assert config.claude_path == Path("/opt/claude")
-    assert config.usage_limit_patterns["codex"] == ("limit one", "limit two")
-    assert (
-        config.usage_limit_patterns["claude"]
-        == load_config(tmp_path / "none").usage_limit_patterns["claude"]
-    )
+    assert config.usage_limit_patterns == {"claude": ("limit one", "limit two")}
 
 
 def test_partial_limits_keep_other_defaults(tmp_path: Path) -> None:
-    write(config_path(tmp_path), "[limits]\nlane_b = 1\n")
-    assert load_config(tmp_path).limits == Limits(total=3, lane_b=1, lane_a=2)
+    write(config_path(tmp_path), "[limits]\nlane_a = 1\n")
+    assert load_config(tmp_path).limits == Limits(total=3, lane_a=1)
 
 
-def test_the_limits_dataclass_defaults_lane_b_to_three() -> None:
-    assert Limits() == Limits(total=3, lane_b=3, lane_a=2)
+def test_the_limits_dataclass_defaults() -> None:
+    assert Limits() == Limits(total=3, lane_a=2)
+    assert not hasattr(Limits(), "lane_b")
 
 
-@pytest.mark.parametrize(("total", "lane_b"), [(1, 1), (2, 2), (3, 3), (5, 3)])
-def test_an_omitted_lane_b_is_three_or_the_total_if_lower(
-    tmp_path: Path, total: int, lane_b: int
+# Keys the Codex lane left (ADR 0052): accepted, checked and ignored
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[limits]\ntotal = 1\nlane_b = 2\n",
+        "[limits]\ntotal = 2\nlane_b = 3\n",
+        "[limits]\nlane_b = 1\n",
+    ],
+)
+def test_a_positive_lane_b_is_ignored(tmp_path: Path, text: str) -> None:
+    write(config_path(tmp_path), text)
+    limits = load_config(tmp_path).limits
+    assert limits.lane_a == 2
+    assert not hasattr(limits, "lane_b")
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"3"', "true", "1.5"])
+def test_an_invalid_lane_b_is_still_an_error(tmp_path: Path, value: str) -> None:
+    write(config_path(tmp_path), f"[limits]\nlane_b = {value}\n")
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
+
+
+def test_codex_and_mise_paths_are_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write(config_path(tmp_path), f"[limits]\ntotal = {total}\n")
-    assert load_config(tmp_path).limits == Limits(total=total, lane_b=lane_b, lane_a=2)
+    monkeypatch.setenv("HOME", "/fake/home")
+    write(
+        config_path(tmp_path),
+        '[agents]\ncodex = "~/bin/codex"\nmise = "/opt/mise"\nclaude = "/opt/c"\n',
+    )
+    settings = load_config(tmp_path)
+    assert settings.claude_path == Path("/opt/c")
+    assert not hasattr(settings, "codex_path")
+    assert not hasattr(settings, "mise_path")
+
+
+def test_codex_usage_patterns_are_ignored(tmp_path: Path) -> None:
+    write(config_path(tmp_path), '[usage_limit_patterns]\ncodex = ["only codex"]\n')
+    patterns = load_config(tmp_path).usage_limit_patterns
+    assert set(patterns) == {"claude"}
+    assert "only codex" not in patterns["claude"]
 
 
 def test_notify_topic_stays_out_of_repr(tmp_path: Path) -> None:
@@ -642,8 +675,6 @@ def test_config_is_frozen() -> None:
         "[limits]\ntotal = 0\n",
         "[limits]\ntotal = true\n",
         "[limits]\ntotal = 1.5\n",
-        "[limits]\ntotal = 1\nlane_b = 2\n",
-        "[limits]\ntotal = 2\nlane_b = 3\n",
         "[limits]\nlane_a = 0\n",
         '[notify]\nmethod = "mail"\n',
         '[notify]\nmethod = "ntfy"\n',
@@ -1247,27 +1278,19 @@ def test_an_invalid_selfcheck_setting_is_an_error(tmp_path: Path, text: str) -> 
         load_config(tmp_path)
 
 
-# [agents] mise (m-selfcheck-codex)
-
-
-def test_the_mise_path_is_read_like_the_agent_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", "/fake/home")
-    write_config(
-        tmp_path, '[agents]\nmise = "~/.local/bin/mise"\ncodex = "/opt/codex"\n'
-    )
-    settings = load_config(tmp_path)
-    assert settings.mise_path == Path("/fake/home/.local/bin/mise")
-    assert settings.codex_path == Path("/opt/codex")
-    assert load_config(tmp_path / "missing").mise_path is None
-    assert Config().mise_path is None
+# [agents] mise and codex keep the path checks (ADR 0052)
 
 
 @pytest.mark.parametrize(
-    "text", ['[agents]\nmise = "bin/mise"\n', "[agents]\nmise = 1\n"]
+    "text",
+    [
+        '[agents]\nmise = "bin/mise"\n',
+        "[agents]\nmise = 1\n",
+        '[agents]\ncodex = "relative/codex"\n',
+        "[agents]\ncodex = 1\n",
+    ],
 )
-def test_an_invalid_mise_path_is_an_error(tmp_path: Path, text: str) -> None:
+def test_an_invalid_mise_or_codex_path_is_an_error(tmp_path: Path, text: str) -> None:
     write_config(tmp_path, text)
     with pytest.raises(ConfigError):
         load_config(tmp_path)

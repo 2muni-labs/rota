@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import proxy, runner, store
+from rota import runner, store
 from rota.config import TargetPaths
 from rota.models import FailureReason, Outcome, TaskState
 from rota.results import load_result
@@ -116,24 +116,6 @@ def test_a_kill_requested_before_the_retry_records_an_abort(
     result = load_result(paths.results / f"{TASK}.json", TASK)
     assert result.failure_reason is FailureReason.ABORTED
     assert task_of(conn).state is TaskState.JUDGING
-
-
-def test_the_denial_note_is_added_once(
-    conn: sqlite3.Connection,
-    repo: Path,
-    paths: TargetPaths,
-    home: Path,
-    worktree: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(proxy.AllowlistProxy, "denials", lambda self: ["denied"])
-    fail_first(monkeypatch, "finish_run", ERROR)
-    with pytest.raises(sqlite3.OperationalError):
-        run(conn, repo, paths, home, "success")
-    result = load_result(paths.results / f"{TASK}.json", TASK)
-    assert result.status is Outcome.DONE
-    notes = [note for note in result.unresolved if "프록시가 연결" in note]
-    assert len(notes) == 1
 
 
 def test_a_second_failure_is_not_retried_again(
