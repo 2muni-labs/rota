@@ -54,7 +54,7 @@ from rota import (
     waiter,
     watch,
 )
-from rota.models import Lane, Task, TaskState
+from rota.models import Task, TaskState
 from rota.terminal import (
     MainPaneStatus,
     TerminalError,
@@ -181,11 +181,10 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--keep", action="store_true")
     review_parser = commands.add_parser(
         "review",
-        usage="rota review ID --by codex | rota review save ID [--triage FILE]",
+        usage="rota review save ID [--triage FILE]",
     )
-    review_parser.add_argument("id", metavar="ID|save")
+    review_parser.add_argument("id", metavar="save")
     review_parser.add_argument("save_id", metavar="ID", nargs="?")
-    review_parser.add_argument("--by", choices=("codex",))
     review_parser.add_argument("--triage", type=Path, metavar="FILE")
     explore_parser = commands.add_parser("explore")
     explore_parser.add_argument("question", type=Path, metavar="QUESTION")
@@ -1204,14 +1203,9 @@ def _execute(
             return 0, data
         return 20, {**data, "error": report.error, "message": report.detail}
     if args.command == "review":
-        if args.id == "save":
-            if args.save_id is None or args.by is not None:
-                raise _UsageError("review save requires an id and does not accept --by")
-            args.id = args.save_id
-        elif args.save_id is not None or args.by is None or args.triage is not None:
-            raise _UsageError(
-                "review requires an id and --by codex; --triage is for save"
-            )
+        if args.id != "save" or args.save_id is None:
+            raise _UsageError("review requires save and an id")
+        args.id = args.save_id
     rota_home, hub = _environment(
         args.command,
         require_hub=(
@@ -1512,14 +1506,6 @@ def _command(
         _check_target(spec.target)
         assert hub is not None
         target = _target(hub, spec.target)
-        if spec.lane == Lane.B or (
-            spec.lane == Lane.D and spec.model not in ("haiku", "sonnet", "opus")
-        ):
-            recorded = _codex_model(hub, rota_home)
-            if spec.model != recorded:
-                raise taskfile.TaskFileError(
-                    f"Codex model must be the recorded model: {recorded}"
-                )
         paths = config.ensure_target(rota_home, target.name, target.github)
         task = lifecycle.prepare_task(conn, Path(args.spec), target, paths)
         return 0, {
@@ -1896,32 +1882,6 @@ def _command(
             **asdict(report),
         }
     if command == "review":
-        if args.by == "codex":
-            report = review.run_codex_review(
-                conn,
-                task_id,
-                target=target,
-                config=settings,
-                paths=paths,
-                environ=os.environ,
-                model=_codex_model(hub, rota_home),
-                effort=review.codex_review_effort(task),
-                home=home,
-                rota_home=rota_home,
-            )
-            code = {
-                review.ReviewOutcome.SAVED: 0,
-                review.ReviewOutcome.INVALID: 20,
-                review.ReviewOutcome.FAILED: 20,
-                review.ReviewOutcome.QUOTA: 40,
-                review.ReviewOutcome.TIMEOUT: 20,
-            }[report.outcome]
-            return code, {
-                **asdict(report),
-                "log_path": str(report.log_path),
-                "output_path": str(report.output_path),
-                "diff_path": str(report.diff_path),
-            }
         try:
             text = sys.stdin.read()
         except (OSError, UnicodeError) as exc:

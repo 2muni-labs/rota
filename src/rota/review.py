@@ -1,25 +1,18 @@
-"""rota review: run a Codex review, store a review verdict, validate a triage."""
+"""rota review: store a review verdict, validate a triage."""
 
 import os
-import shutil
-import signal
 import sqlite3
-import subprocess
 import tempfile
-import time
 import tomllib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
-from rota import config, gate, gitops, proxy, results, runner, store
-from rota.config import Config, Target, TargetPaths
-from rota.lanes import base, codex
+from rota import config, gate, gitops, results, store
+from rota.config import Target, TargetPaths
 from rota.models import (
-    Effort,
-    Lane,
     Review,
     Reviewer,
     Severity,
@@ -30,26 +23,9 @@ from rota.models import (
 from rota.redact import RedactionError, redact
 
 OVERRIDE_LABEL = "review-overridden"
-# The effort of a Codex cross-review (requirements, chapter 4).
-# The CLI supplies the recorded Codex model.
+# The effort of a Codex explore run.
 REVIEW_EFFORT = "medium"
 OVERRIDE_HEADING = "## Review BLOCK overridden"
-
-
-def codex_review_effort(task: Task) -> str:
-    """Return the Codex review effort for a task.
-
-    Lane B: low->medium, medium->high, high->xhigh, xhigh->high.
-    Lanes C and D, or no effort: REVIEW_EFFORT.
-    """
-    if task.lane is not Lane.B or task.effort is None:
-        return REVIEW_EFFORT
-    return {
-        Effort.LOW: Effort.MEDIUM,
-        Effort.MEDIUM: Effort.HIGH,
-        Effort.HIGH: Effort.XHIGH,
-        Effort.XHIGH: Effort.HIGH,
-    }[task.effort].value
 
 
 class ReviewFlowError(Exception):
@@ -264,7 +240,6 @@ def save_review(
     target: Target,
     main_ref: str,
     triage_file: Path | None = None,
-    expected_reviewer: Reviewer | None = None,
 ) -> TaskState:
     """Validate and store a review, and move the task out of reviewing."""
     task = store.get_task(conn, task_id)
@@ -274,12 +249,9 @@ def save_review(
         review = results.review_from_text(text, task_id)
     except results.ReportError as exc:
         raise ReviewFlowError("Invalid review") from exc
-    if expected_reviewer is not None and review.reviewer is not expected_reviewer:
+    if review.reviewer is not Reviewer.CLAUDE_REVIEWER:
         raise ReviewFlowError("Unexpected reviewer")
-    review = replace(
-        review,
-        same_provider=task.lane is Lane.B and review.reviewer is Reviewer.CODEX_REVIEW,
-    )
+    review = replace(review, same_provider=False)
     if review.verdict is Verdict.PASS:
         required = changed_safety_files(task, target, main_ref)
         if missing := missing_coverage(review, required):
@@ -346,242 +318,3 @@ def save_review(
         note="; ".join(notes) or None,
     )
     return next_state
-
-
-class ReviewOutcome(StrEnum):
-    """How a Codex review run ended."""
-
-    SAVED = "saved"
-    INVALID = "invalid"
-    FAILED = "failed"
-    QUOTA = "quota"
-    TIMEOUT = "timeout"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReviewRun:
-    """The result of one Codex review run. It never holds log contents."""
-
-    task_id: str
-    outcome: ReviewOutcome
-    state: TaskState
-    exit_code: int | None
-    log_path: Path
-    output_path: Path
-    diff_path: Path
-    proxy_denials: int
-
-
-def review_prompt(
-    task_id: str, *, spec_path: Path, diff_path: Path, safety_files: Sequence[str]
-) -> str:
-    """Return the English prompt for a Codex review."""
-    safety_list = "\n".join(f"- {path}" for path in safety_files) or "(none)"
-    return (
-        f'Task id: "{task_id}"\n'
-        f"Task specification: {spec_path}\n"
-        f"Review diff: {diff_path}\n\n"
-        "Read the specification and diff, and review the implementation. "
-        "Do not modify any files.\n"
-        "Your final message must be exactly one JSON object with these fields:\n"
-        f'- "task_id": "{task_id}"\n'
-        '- "reviewer": "codex-review"\n'
-        '- "verdict": "PASS" or "BLOCK"; use "BLOCK" only when there are '
-        "P0 or P1 findings.\n"
-        '- "findings": an array of objects with "severity" ("P0", "P1", '
-        '"P2", or "P3"), "path" (a repository-relative path), and "summary" '
-        "(one or two sentences in Korean).\n"
-        '- "coverage": an optional array of objects with "path" (a '
-        'repository-relative path) and "checked" (the functions and invariants '
-        "you checked in that file, in Korean). Use each path at most once.\n"
-        'A "PASS" requires a "coverage" entry for every changed safety-path file:\n'
-        f"{safety_list}\n"
-        "Include no Markdown fences or other text in the final message.\n"
-    )
-
-
-def next_review_log(logs: Path, task_id: str) -> Path:
-    """Return logs/review/<id>.<n>.log for the next review, without creating it."""
-    return runner.next_log_path(logs / "review", task_id)
-
-
-def run_codex_review(
-    conn: sqlite3.Connection,
-    task_id: str,
-    *,
-    target: Target,
-    config: Config,
-    paths: TargetPaths,
-    environ: Mapping[str, str],
-    model: str,
-    effort: str,
-    home: Path,
-    rota_home: Path,
-    timeout_sec: int | None = None,
-) -> ReviewRun:
-    """Review an implementation with codex exec and save a valid review."""
-    task = store.get_task(conn, task_id)
-    if task is None or task.state is not TaskState.REVIEWING:
-        raise ReviewFlowError("Task must exist and be reviewing")
-    if not task.worktree or not (worktree := Path(task.worktree)).is_dir():
-        raise ReviewFlowError("Task worktree must be a directory")
-    spec_path = paths.tasks / f"{task_id}.md"
-    if not spec_path.is_file():
-        raise ReviewFlowError("Task specification is missing")
-    diff_path = paths.reviews / f"{task_id}.diff"
-    main_ref = f"origin/{target.default_branch}"
-    try:
-        merge_base = gitops.merge_base(worktree, main_ref)
-        diff_text = gitops.diff(worktree, merge_base)
-        diff_path.parent.mkdir(parents=True, exist_ok=True)
-        diff_path.write_text(diff_text, encoding="utf-8")
-    except (gitops.GitError, OSError) as exc:
-        raise ReviewFlowError("Cannot store the review diff") from exc
-    safety_files = changed_safety_files(task, target, main_ref)
-    log_path = next_review_log(paths.logs, task_id)
-    output_path = log_path.with_suffix(".out")
-    proxy_log = log_path.with_suffix(".proxy.log")
-    px: proxy.AllowlistProxy | None = None
-    tmpdir: Path | None = None
-    process: subprocess.Popen[bytes] | None = None
-
-    def finish(
-        outcome: ReviewOutcome,
-        exit_code: int | None,
-        state: TaskState = task.state,
-    ) -> ReviewRun:
-        if px is not None:
-            px.stop()
-        return ReviewRun(
-            task_id=task_id,
-            outcome=outcome,
-            state=state,
-            exit_code=exit_code,
-            log_path=log_path,
-            output_path=output_path,
-            diff_path=diff_path,
-            proxy_denials=len(px.denials()) if px is not None else 0,
-        )
-
-    try:
-        try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.unlink(missing_ok=True)
-            hub = Path(environ["ROTA_HUB"])
-            if not hub.is_absolute():
-                raise base.LaneError("Codex reviews require an absolute ROTA_HUB")
-            hosts = proxy.load_proxy_hosts(hub)
-            tmpdir = Path(tempfile.mkdtemp(prefix="rota-codex-")).resolve()
-            listener = codex.fake_proxy_listener(environ)
-            if listener is None:
-                px = proxy.AllowlistProxy(hosts, proxy_log)
-            else:
-                px = proxy.AllowlistProxy(hosts, proxy_log, listener_factory=listener)
-            port = px.start()
-            command = codex.build_review_command(
-                worktree=worktree,
-                prompt=review_prompt(
-                    task_id,
-                    spec_path=spec_path,
-                    diff_path=diff_path,
-                    safety_files=safety_files,
-                ),
-                output_path=output_path,
-                model=model,
-                effort=effort,
-                config=config,
-                environ=environ,
-                run_sandbox=codex.CodexSandbox(port=port, tmpdir=tmpdir),
-            )
-            with (
-                tempfile.TemporaryFile(dir=log_path.parent) as stdin,
-                log_path.open("xb") as log,
-            ):
-                stdin.write(command.stdin_text.encode("utf-8"))
-                stdin.seek(0)
-                process = subprocess.Popen(
-                    list(command.argv),
-                    cwd=command.cwd,
-                    env=dict(command.env),
-                    stdin=stdin,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-        except Exception:
-            if process is not None:
-                runner.stop_process(process)
-            return finish(ReviewOutcome.FAILED, None)
-
-        timed_out = False
-        proxy_stopped = False
-        deadline = time.monotonic() + (
-            task.timeout_sec if timeout_sec is None else timeout_sec
-        )
-        try:
-            while True:
-                if not px.alive():
-                    runner.stop_process(process)
-                    proxy_stopped = True
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    runner.stop_process(process)
-                    timed_out = True
-                    break
-                try:
-                    process.wait(timeout=min(runner.PROXY_POLL_SEC, remaining))
-                except subprocess.TimeoutExpired:
-                    continue
-                proxy_stopped = not px.alive()
-                runner._send(process.pid, set(), signal.SIGKILL)
-                break
-        finally:
-            px.stop()
-
-        exit_code = process.returncode
-        if timed_out:
-            return finish(ReviewOutcome.TIMEOUT, exit_code)
-        if proxy_stopped:
-            return finish(ReviewOutcome.FAILED, exit_code)
-        if exit_code == 0 and output_path.is_file():
-            try:
-                if (
-                    codex.command_events(
-                        log_path.read_text(encoding="utf-8", errors="replace")
-                    )
-                    == 0
-                ):
-                    return finish(ReviewOutcome.INVALID, exit_code)
-                state = save_review(
-                    conn,
-                    task_id,
-                    output_path.read_text(encoding="utf-8"),
-                    paths=paths,
-                    home=home,
-                    rota_home=rota_home,
-                    target=target,
-                    main_ref=main_ref,
-                    expected_reviewer=Reviewer.CODEX_REVIEW,
-                )
-            except OSError, UnicodeError, ReviewFlowError:
-                return finish(ReviewOutcome.INVALID, exit_code)
-            return finish(ReviewOutcome.SAVED, exit_code, state)
-        if codex.hit_usage_limit(
-            log_path,
-            patterns=base.patterns_for(config, codex.PROVIDER),
-            environ=environ,
-        ):
-            return finish(ReviewOutcome.QUOTA, exit_code)
-        return finish(ReviewOutcome.FAILED, exit_code)
-    except BaseException:
-        if process is not None:
-            runner.stop_process(process)
-        raise
-    finally:
-        try:
-            if px is not None:
-                px.stop()
-        finally:
-            if tmpdir is not None:
-                shutil.rmtree(tmpdir, ignore_errors=True)
