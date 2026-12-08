@@ -267,6 +267,7 @@ def test_lane_c_command_is_exact(agents: Config) -> None:
         "--allowedTools",
         "Read,Edit,Write,Grep,Glob,"
         "Bash(uv run --locked pytest:*),"
+        "Bash(uv run --locked ruff check:*),"
         "Bash(.venv/bin/python -m pytest tests/test_x.py:*)",
         "--effort",
         "high",
@@ -276,6 +277,66 @@ def test_lane_c_command_is_exact(agents: Config) -> None:
 
 def test_lane_c_without_an_effort_leaves_out_the_option(agents: Config) -> None:
     assert "--effort" not in build(make_spec(Lane.C, effort=None), agents).argv
+
+
+def lane_c_tools(agents: Config, *, lint: str, verify: str | None = None) -> list[str]:
+    spec = make_spec(Lane.C) if verify is None else make_spec(Lane.C, verify=verify)
+    argv = lanes.build_command(
+        spec=spec,
+        spec_text=SPEC_TEXT,
+        worktree=Path("/", "w"),
+        target=make_target(test_command="pytest -q", lint_command=lint),
+        config=agents,
+        environ=HUB_ENV,
+        log_label=LOG_LABEL,
+    ).argv
+    return argv[argv.index("--allowedTools") + 1].split(",")
+
+
+def test_lane_c_allows_each_part_of_the_hub_lint_command(agents: Config) -> None:
+    """m-lane-lint (#870): each && part, without its trailing ' .', in order."""
+    lint = (
+        ".venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check ."
+    )
+    assert lane_c_tools(agents, lint=lint) == [
+        "Read",
+        "Edit",
+        "Write",
+        "Grep",
+        "Glob",
+        "Bash(pytest -q:*)",
+        "Bash(.venv/bin/python -m ruff check:*)",
+        "Bash(.venv/bin/python -m ruff format --check:*)",
+        "Bash(.venv/bin/python -m pytest tests/test_x.py:*)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lint", "expected"),
+    [
+        ("ruff check src", ["Bash(ruff check src:*)"]),
+        ("  ruff check .  &&  && mypy  ", ["Bash(ruff check:*)", "Bash(mypy:*)"]),
+        ("ruff check ./src", ["Bash(ruff check ./src:*)"]),
+        ("ruff check..", ["Bash(ruff check..:*)"]),
+    ],
+)
+def test_lane_c_lint_parts_are_trimmed_and_empty_parts_dropped(
+    agents: Config, lint: str, expected: list[str]
+) -> None:
+    assert lane_c_tools(agents, lint=lint)[6:-1] == expected
+
+
+def test_lane_c_keeps_the_first_of_repeated_commands(agents: Config) -> None:
+    tools = lane_c_tools(agents, lint="pytest -q && ruff check .", verify="ruff check")
+    assert tools[5:] == ["Bash(pytest -q:*)", "Bash(ruff check:*)"]
+
+
+@pytest.mark.parametrize("lint", ["ruff check a)b", "ruff, check", "ruff\ncheck"])
+def test_lane_c_refuses_a_lint_command_that_breaks_the_tool_list(
+    agents: Config, lint: str
+) -> None:
+    with pytest.raises(LaneError):
+        lane_c_tools(agents, lint=lint)
 
 
 @pytest.mark.parametrize("verify", ["a)b", "a,b", "a\nb"])
