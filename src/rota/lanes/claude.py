@@ -29,7 +29,16 @@ def build_command(
     log_label: str,
 ) -> LaneCommand:
     """Build the claude -p command."""
-    commands = (target.test_command, spec.verify)
+    lint_parts = (
+        part.strip().removesuffix(" .").strip()
+        for part in target.lint_command.split("&&")
+    )
+    # dict.fromkeys keeps the first of repeated commands, in order.
+    commands = tuple(
+        dict.fromkeys(
+            (target.test_command, *(part for part in lint_parts if part), spec.verify)
+        )
+    )
     if any(char in command for command in commands for char in "),\n\r"):
         raise LaneError("Command cannot be represented in the allowed tools list")
     tools = "Read,Edit,Write,Grep,Glob," + ",".join(
