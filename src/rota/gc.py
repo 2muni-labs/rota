@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -125,6 +126,18 @@ def collect(
                     skipped_worktrees.append(relative)
                 else:
                     removed_worktrees.append(relative)
+
+    # State left by the retired phone notifications (ADR 0051), never read.
+    notify_state = rota_home / "notify.json"
+    try:
+        if stat.S_ISREG(notify_state.lstat().st_mode):
+            if not dry_run:
+                notify_state.unlink()
+            removed_files.append(notify_state.name)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        errors.append(f"{notify_state.name} {type(exc).__name__}")
 
     return GcReport(
         dry_run=dry_run,

@@ -13,7 +13,6 @@ from rota.redact import RedactionError, redact
 
 RESERVED_TARGET_NAMES = frozenset({"bin", "secrets", "config", "state.db"})
 MARKER_FILE = ".rota-target.toml"
-NOTIFICATION_TOPIC_PATTERN = r"[A-Za-z0-9_-]{20,64}"
 GATE_TIMEOUT_DEFAULT_MIN = 30
 GATE_TIMEOUT_MAX_MIN = 120
 SELFCHECK_MIN_AGE_DEFAULT_DAYS = 3
@@ -111,8 +110,7 @@ class Config:
     retention_days: int = 30
     reservation_ttl_min: int = 10
     limits: Limits = field(default_factory=Limits)
-    notify_method: str = "none"
-    notify_topic: str | None = field(default=None, repr=False)
+    notify_config_obsolete: bool = False
     claude_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
@@ -150,11 +148,6 @@ def state_db_path(home: Path) -> Path:
 def config_path(home: Path) -> Path:
     """Return the path of the TOML configuration file."""
     return home / "config"
-
-
-def notify_state_path(home: Path) -> Path:
-    """Return the path of the notification deduplication state."""
-    return home / "notify.json"
 
 
 def validate_target_name(name: str) -> None:
@@ -563,18 +556,10 @@ def load_config(home: Path) -> Config:
         total=total,
         lane_a=_positive_integer(limits_data.get("lane_a", 2)),
     )
+    # Phone notifications are retired; only an inert table still loads (ADR 0051).
     notify = _table(data.get("notify", {}), {"method", "topic"})
-    method = notify.get("method", "none")
-    if method not in ("none", "ntfy"):
-        raise ConfigError("Unsupported notification method")
-    if method == "none" and "topic" in notify:
-        raise ConfigError("Notification topic requires ntfy")
-    if method == "ntfy" and not _nonempty_string(notify.get("topic")):
-        raise ConfigError("ntfy requires a topic")
-    if method == "ntfy" and not re.fullmatch(
-        NOTIFICATION_TOPIC_PATTERN, notify["topic"]
-    ):
-        raise ConfigError("Invalid notification topic")
+    if "topic" in notify or notify.get("method", "none") != "none":
+        raise ConfigError("Remove the [notify] table: phone notifications were retired")
     agents = _table(data.get("agents", {}), {"codex", "claude", "mise"})
     agent_paths = {key: _absolute_path(value) for key, value in agents.items()}
     doctor = _table(
@@ -637,8 +622,7 @@ def load_config(home: Path) -> Config:
         retention_days=_positive_integer(data.get("retention_days", 30)),
         reservation_ttl_min=_positive_integer(data.get("reservation_ttl_min", 10)),
         limits=limits,
-        notify_method=method,
-        notify_topic=notify.get("topic"),
+        notify_config_obsolete="notify" in data,
         claude_path=agent_paths.get("claude"),
         usage_limit_patterns=patterns,
         disk_warn_gb=disk_warn_gb,

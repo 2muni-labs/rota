@@ -106,6 +106,11 @@ def run_doctor(
                 return None
             return check_latest(rota_home=rota_home, hub=hub, now=now)
 
+        if item == "notify_config":
+            if settings.notify_config_obsolete:
+                return CheckLevel.WARN, "obsolete"
+            return CheckLevel.OK, None
+
         if item == "agent_versions":
             currents: dict[str, selfcheck.CurrentCheck] = {}
             currents["claude"] = (
@@ -199,6 +204,7 @@ def run_doctor(
         "network",
         "agent_versions",
         "agent_latest",
+        "notify_config",
     ):
         process_item(item)
 
