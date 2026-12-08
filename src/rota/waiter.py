@@ -42,7 +42,7 @@ class MergeWaitReport:
     task_id and state are None for a pull request without a task. review_label is
     the review label on the pull request at the last successful check,
     failed_checks the required checks that failed, and notified the events this
-    run tried to notify, in order.
+    run recorded, in order.
     """
 
     task_id: str | None
@@ -68,10 +68,10 @@ def _check_stalled_review(
     *,
     url: str,
     token: str,
-    notify: Callable[[str], None],
+    record: Callable[[str], None],
     now: Callable[[], datetime],
 ) -> None:
-    """Retry one stalled review, then ask the user if the retry also stalls."""
+    """Retry one stalled review, then record it if the retry also stalls."""
     added = [event for event in review.events if event.name == label and event.added]
     if not added or now() - max(event.at for event in added) < timedelta(minutes=30):
         return
@@ -90,7 +90,7 @@ def _check_stalled_review(
         github.remove_label(url=url, name=label, token=token)
         github.add_label(url=url, name=label, token=token)
     elif count >= 2:
-        notify("review_stalled")
+        record("review_stalled")
 
 
 def _check_review(
@@ -101,7 +101,7 @@ def _check_review(
     pr_url: str,
     target: Target,
     token: str,
-    notify: Callable[[str], None],
+    record: Callable[[str], None],
     now: Callable[[], datetime],
 ) -> tuple[Outcome | None, tuple[str, ...]]:
     """Apply the ordered merge-policy decisions for one successful PR query."""
@@ -121,7 +121,7 @@ def _check_review(
         if count == 1:
             return Outcome.CHANGES_REQUESTED, ()
         if count >= 2:
-            notify("changes_requested_again")
+            record("changes_requested_again")
         return None, ()
     comparison = None
     if rules.strict:
@@ -134,7 +134,7 @@ def _check_review(
         if comparison.behind_by >= 1:
             return Outcome.BEHIND, ()
     if "needs-user" in review.labels:
-        notify("user_wait")
+        record("user_wait")
         return None, ()
     if "review-overridden" in review.labels:
         return None, ()
@@ -148,14 +148,14 @@ def _check_review(
     if any(
         review.checks.get(name) == github.CheckResult.UNACQUIRED for name in rules.names
     ):
-        notify("ci_no_runner")
+        record("ci_no_runner")
         return None, ()
     if any(
         review.checks.get(name) != github.CheckResult.PASSED for name in rules.names
     ):
         return None, ()
     if task is None and review.author_type == "User":
-        notify("user_merge")
+        record("user_merge")
         return None, ()
     if label is None:
         light = False
@@ -181,7 +181,7 @@ def _check_review(
         )
     elif "user-approved" not in review.labels:
         _check_stalled_review(
-            review, label, url=pr_url, token=token, notify=notify, now=now
+            review, label, url=pr_url, token=token, record=record, now=now
         )
     return None, ()
 
@@ -192,7 +192,6 @@ def wait_for_merge(
     *,
     target: Target,
     token: Callable[[], str],
-    notify: Callable[[str], None],
     interval_sec: int = 60,
     max_wait_min: int = 720,
     sleep: Callable[[float], None] = time.sleep,
@@ -206,7 +205,6 @@ def wait_for_merge(
         pr_url=None,
         target=target,
         token=token,
-        notify=notify,
         interval_sec=interval_sec,
         max_wait_min=max_wait_min,
         sleep=sleep,
@@ -222,7 +220,6 @@ def _wait(
     pr_url: str | None,
     target: Target,
     token: Callable[[], str],
-    notify: Callable[[str], None],
     interval_sec: int,
     max_wait_min: int,
     sleep: Callable[[float], None],
@@ -242,13 +239,9 @@ def _wait(
     outcome = Outcome.LIMIT
     task: Task | None = None
 
-    def notify_once(event: str) -> None:
+    def record_once(event: str) -> None:
         if event not in notified:
             notified.append(event)
-            try:
-                notify(event)
-            except Exception:
-                pass
 
     while True:
         if task_id is not None:
@@ -282,7 +275,7 @@ def _wait(
                 pr_url=pr_url,
                 target=target,
                 token=check_token,
-                notify=notify_once,
+                record=record_once,
                 now=now,
             )
         except github.GitHubError:
@@ -343,7 +336,6 @@ def wait_for_pull_request(
     *,
     target: Target,
     token: Callable[[], str],
-    notify: Callable[[str], None],
     interval_sec: int = 60,
     max_wait_min: int = 720,
     sleep: Callable[[float], None] = time.sleep,
@@ -363,7 +355,6 @@ def wait_for_pull_request(
         pr_url=pr_url,
         target=target,
         token=token,
-        notify=notify,
         interval_sec=interval_sec,
         max_wait_min=max_wait_min,
         sleep=sleep,

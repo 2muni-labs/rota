@@ -63,7 +63,6 @@ class SyncReport:
     written: tuple[str, ...]
     failed: tuple[tuple[str, str], ...]
     changes: tuple[Change, ...]
-    notified: bool
 
 
 def marker(target: str, record_id: str) -> str:
@@ -302,7 +301,6 @@ def sync(
     home: Path,
     now: datetime,
     token_provider: Callable[[], str],
-    notify_failure: Callable[[], object],
     dry_run: bool = False,
     api: object = github,
     sleep: Callable[[float], None] = time.sleep,
@@ -313,7 +311,6 @@ def sync(
     written: list[str] = []
     failed: list[tuple[str, str]] = []
     changes: list[Change] = []
-    notified = False
     at = now.isoformat()
 
     def report(outcome: str) -> SyncReport:
@@ -327,20 +324,11 @@ def sync(
             written=tuple(written),
             failed=tuple(failed),
             changes=tuple(changes),
-            notified=notified,
         )
 
     def finish(error: str | None) -> SyncReport:
-        nonlocal notified
         if not dry_run:
-            run = tracking.record_run(conn, target=target, at=at, error=error)
-            if error is not None and run.consecutive_failures == FAILURE_NOTIFY_AFTER:
-                try:
-                    notify_failure()
-                except Exception:
-                    pass
-                else:
-                    notified = True
+            tracking.record_run(conn, target=target, at=at, error=error)
         return report("failed" if error else "synced")
 
     def fail_record(record_id: str, error: str) -> None:
