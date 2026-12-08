@@ -18,7 +18,6 @@ from test_waiter import (  # noqa: F401 - fixtures used by name
     conn,
     hub,
     insert,
-    notes,
     pr,
     time_,
     tokens,

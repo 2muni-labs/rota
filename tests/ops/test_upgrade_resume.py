@@ -588,7 +588,6 @@ def test_an_install_resumes_the_stale_idle_session(
     assert report.outcome is UpgradeOutcome.INSTALLED
     assert report.resumed == ("sample",)
     assert report.stale == ()
-    assert world.notes == []
     assert world.record()["last"]["resumed"] == ["sample"]
     assert runner.opens() == [[str(ROTA), "open", "sample", "--resume", "--no-attach"]]
 
@@ -654,7 +653,7 @@ def test_a_held_lock_resumes_nothing(world: World, runner: SessionRunner) -> Non
     assert runner.calls == []
 
 
-def test_an_install_notifies_each_stale_session_it_left(
+def test_an_install_records_each_stale_session_it_left(
     world: World, runner: SessionRunner
 ) -> None:
     world.repos.release_tag("v0.27.0")
@@ -667,15 +666,11 @@ def test_an_install_notifies_each_stale_session_it_left(
     report = run_with(world, runner, "alpha", "beta", "gamma", "none")
     assert report.outcome is UpgradeOutcome.INSTALLED
     assert (report.resumed, report.stale) == (("gamma",), ("alpha", "beta"))
-    assert world.notes == [
-        ("upgrade_done", "v0.27.0", "alpha"),
-        ("upgrade_done", "v0.27.0", "beta"),
-    ]
     assert world.record()["last"]["stale"] == ["alpha", "beta"]
 
 
 @pytest.mark.parametrize("case", ["none", "busy"])
-def test_stale_sessions_are_only_notified_after_an_install(
+def test_stale_sessions_are_reported_without_an_install(
     world: World, runner: SessionRunner, case: str
 ) -> None:
     record_install(world, NOW - timedelta(minutes=50))
@@ -689,52 +684,24 @@ def test_stale_sessions_are_only_notified_after_an_install(
         UpgradeOutcome.BUSY if case == "busy" else UpgradeOutcome.NONE
     )
     assert report.stale == ("sample",)
-    assert world.notes == []
 
 
 # Fixes from the #689 review
 
 
-def test_a_dry_run_sends_no_notification(world: World) -> None:
+def test_a_dry_run_writes_no_record(world: World) -> None:
     world.repos.release_tag("v0.27.0")
     world.releases.answers["v0.27.0"] = None
     report = world.run(dry_run=True)
     assert report.outcome is UpgradeOutcome.REFUSED
-    assert world.notes == []
     assert not world.record_path.exists()
 
 
-def test_a_dry_run_after_a_moved_tag_sends_no_notification(world: World) -> None:
+def test_a_dry_run_after_a_moved_tag_is_refused(world: World) -> None:
     world.repos.move_tag(f"v{OLD}")
     world.repos.release_tag("v0.27.0")
     report = world.run(dry_run=True)
     assert report.reason == "tag_mismatch"
-    assert world.notes == []
-
-
-def test_a_failing_notification_does_not_stop_the_run(
-    world: World, runner: SessionRunner
-) -> None:
-    world.repos.release_tag("v0.27.0")
-    make_due(world, runner, "alpha", "%3")
-    make_due(world, runner, "beta", "%4")
-    for target in ("alpha", "beta"):
-        wait(world.conn, target, kind="wait_end", note="user_prompt_submit")
-    sent: list[str] = []
-
-    def broken(event: str, tag: str, target: str) -> None:
-        sent.append(target)
-        raise OSError("ntfy down")
-
-    env = replace(session_env(world, runner, "alpha", "beta"), notify=broken)
-    report = run_upgrade(
-        world.conn, env, auto=True, enabled=True, tag=None, dry_run=False
-    )
-    assert report.outcome is UpgradeOutcome.INSTALLED
-    assert sent == ["alpha", "beta"]
-    assert report.stale == ("alpha", "beta")
-    assert world.record()["installed_at"] == NOW.isoformat()
-    assert world.pauses() == []
 
 
 @pytest.mark.parametrize(
@@ -753,7 +720,6 @@ def test_a_failed_backup_installs_nothing_and_lifts_the_pause(
     assert (report.outcome, report.reason) == (UpgradeOutcome.FAILED, "backup_failed")
     assert world.runner.uv_calls() == []
     assert world.pauses() == []
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["last"]["reason"] == "backup_failed"
     assert world.record()["installed_at"] is None
 
@@ -841,7 +807,6 @@ def test_a_spawn_without_a_session_start_after_five_minutes_is_stuck(
     assert [row[1:] for row in main_events(world.conn, "resume_stuck")] == [
         ("alpha", "upgrade", str(first), NOW.isoformat())
     ]
-    assert world.notes == [("resume_stuck", "", "alpha")]
 
 
 def test_a_stuck_spawn_is_reported_once(world: World, runner: SessionRunner) -> None:
@@ -850,14 +815,12 @@ def test_a_stuck_spawn_is_reported_once(world: World, runner: SessionRunner) -> 
     assert check_stuck(world.conn, env) == ("alpha",)
     assert check_stuck(world.conn, env) == ()
     assert len(main_events(world.conn, "resume_stuck")) == 1
-    assert world.notes == [("resume_stuck", "", "alpha")]
 
 
 def test_a_young_spawn_is_not_stuck_yet(world: World, runner: SessionRunner) -> None:
     spawned(world.conn, "alpha", NOW - timedelta(minutes=4, seconds=59))
     assert check_stuck(world.conn, session_env(world, runner, "alpha")) == ()
     assert main_events(world.conn, "resume_stuck") == []
-    assert world.notes == []
 
 
 def test_a_session_start_after_the_spawn_confirms_it(
@@ -872,7 +835,6 @@ def test_a_session_start_after_the_spawn_confirms_it(
         at=(NOW - timedelta(minutes=29)).isoformat(),
     )
     assert check_stuck(world.conn, session_env(world, runner, "alpha")) == ()
-    assert world.notes == []
 
 
 def test_only_the_last_spawn_counts(world: World, runner: SessionRunner) -> None:
@@ -903,10 +865,6 @@ def test_a_session_start_of_another_target_does_not_confirm(
     spawned(world.conn, "beta", NOW - timedelta(minutes=30))
     env = session_env(world, runner, "beta", "alpha", "gamma")
     assert check_stuck(world.conn, env) == ("alpha", "beta")
-    assert world.notes == [
-        ("resume_stuck", "", "alpha"),
-        ("resume_stuck", "", "beta"),
-    ]
 
 
 def test_a_target_outside_the_list_is_not_checked(
@@ -928,18 +886,6 @@ def test_a_spawn_with_an_unreadable_time_is_skipped(
     assert check_stuck(world.conn, env) == ("beta",)
 
 
-def test_a_failing_notification_still_records_stuck(
-    world: World, runner: SessionRunner
-) -> None:
-    def broken(event: str, tag: str, target: str) -> None:
-        raise RuntimeError("ntfy down")
-
-    spawned(world.conn, "alpha", NOW - timedelta(minutes=30))
-    env = replace(session_env(world, runner, "alpha"), notify=broken)
-    assert check_stuck(world.conn, env) == ("alpha",)
-    assert len(main_events(world.conn, "resume_stuck")) == 1
-
-
 def test_a_run_reports_stuck_sessions_and_records_them(
     world: World, runner: SessionRunner
 ) -> None:
@@ -949,7 +895,6 @@ def test_a_run_reports_stuck_sessions_and_records_them(
     assert report.outcome is UpgradeOutcome.NONE
     assert report.stuck == ("alpha",)
     assert world.record()["last"]["stuck"] == ["alpha"]
-    assert world.notes == [("resume_stuck", "", "alpha")]
 
 
 def test_a_run_checks_stuck_before_it_resumes(
@@ -961,7 +906,6 @@ def test_a_run_checks_stuck_before_it_resumes(
     assert report.resumed == ("sample",)
     assert report.stuck == ()
     assert [row[1] for row in main_events(world.conn, "resume_spawned")] == ["sample"]
-    assert world.notes == []
 
 
 def test_a_failing_stuck_check_does_not_stop_the_run(
@@ -1201,7 +1145,6 @@ def test_resume_only_reports_stale_sessions_it_left(
     wait(world.conn, "sample", kind="wait_end", note="user_prompt_submit")
     report = resume_only(world, runner, "sample")
     assert (report.resumed, report.stale) == ((), ("sample",))
-    assert world.notes == []
 
 
 def test_resume_only_reports_stuck_sessions(
@@ -1210,7 +1153,6 @@ def test_resume_only_reports_stuck_sessions(
     spawned(world.conn, "alpha", NOW - timedelta(minutes=30))
     report = resume_only(world, runner, "alpha")
     assert report.stuck == ("alpha",)
-    assert world.notes == [("resume_stuck", "", "alpha")]
 
 
 def test_resume_only_checks_stuck_before_it_resumes(
@@ -1219,7 +1161,6 @@ def test_resume_only_checks_stuck_before_it_resumes(
     make_bundle_due(world, runner, "sample", "%3")
     report = resume_only(world, runner, "sample")
     assert (report.resumed, report.stuck) == (("sample",), ())
-    assert world.notes == []
 
 
 def test_a_failing_stuck_check_does_not_stop_resume_only(
@@ -1253,7 +1194,6 @@ def test_resume_only_does_nothing_of_an_upgrade(
     assert forwarded == []
     assert world.record_path.read_bytes() == before
     assert world.pauses() == []
-    assert world.notes == []
     assert [call.args[:2] for call in runner.calls if call.args[0] == str(ROTA)] == [
         [str(ROTA), "open"]
     ]
