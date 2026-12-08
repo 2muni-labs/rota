@@ -23,7 +23,6 @@ from rota import (
     credentials,
     doctor,
     events,
-    explore,
     fulltest,
     gate,
     gc,
@@ -186,14 +185,6 @@ def _parser() -> argparse.ArgumentParser:
     review_parser.add_argument("id", metavar="save")
     review_parser.add_argument("save_id", metavar="ID", nargs="?")
     review_parser.add_argument("--triage", type=Path, metavar="FILE")
-    explore_parser = commands.add_parser("explore")
-    explore_parser.add_argument("question", type=Path, metavar="QUESTION")
-    explore_parser.add_argument("--dir", type=Path, metavar="DIR")
-    explore_parser.add_argument(
-        "--form",
-        choices=tuple(form.value for form in explore.ExploreForm),
-        default=explore.ExploreForm.ANSWER.value,
-    )
     wait = commands.add_parser("wait")
     wait.add_argument("id", nargs="?")
     wait.add_argument("--pr")
@@ -295,14 +286,6 @@ def _which_absolute(name: str) -> Path:
     if path is None:
         raise config.ConfigError(f"Cannot locate an absolute path for {name}")
     return path
-
-
-def _codex_model(hub: Path, rota_home: Path) -> str:
-    """Read the Codex model selected by selfcheck."""
-    try:
-        return selfcheck_codex.recorded_model(hub, rota_home)[0]
-    except selfcheck.SelfcheckError as exc:
-        raise config.ConfigError("Cannot read the recorded Codex model") from exc
 
 
 def _environment(
@@ -1144,37 +1127,6 @@ def _execute(
         return _daily()
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
-    if args.command == "explore":
-        name = os.environ.get("ROTA_TARGET")
-        if not name:
-            raise _UsageError("ROTA_TARGET is required for explore")
-        rota_home, hub = _environment(args.command, require_hub=True)
-        assert hub is not None
-        target = _target(hub, name)
-        report = explore.run_explore(
-            args.question,
-            dir_arg=args.dir,
-            target=target,
-            config=config.load_config(rota_home),
-            paths=config.target_paths(rota_home, name),
-            environ=os.environ,
-            model=_codex_model(hub, rota_home),
-            form=explore.ExploreForm(args.form),
-        )
-        code = {
-            explore.ExploreOutcome.SAVED: 0,
-            explore.ExploreOutcome.INVALID: 20,
-            explore.ExploreOutcome.FAILED: 20,
-            explore.ExploreOutcome.TIMEOUT: 20,
-            explore.ExploreOutcome.BUSY: 30,
-            explore.ExploreOutcome.QUOTA: 40,
-        }[report.outcome]
-        return code, {
-            "ok": report.outcome == explore.ExploreOutcome.SAVED,
-            **asdict(report),
-            "answer_path": str(report.answer_path),
-            "log_path": str(report.log_path) if report.log_path is not None else None,
-        }
     if args.command == "sandbox":
         argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         if not argv:
@@ -2012,7 +1964,6 @@ def main(argv: list[str] | None = None) -> int:
         except (
             lifecycle.LifecycleError,
             review.ReviewFlowError,
-            explore.ExploreError,
             gate.GateError,
             gitops.LeaseRejectedError,
             launcher.LaunchError,
