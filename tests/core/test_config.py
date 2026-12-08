@@ -1351,3 +1351,81 @@ def test_merge_table_rejects_unknown_keys(tmp_path: Path) -> None:
     write(config_path(tmp_path), '[merge]\nmode = "user"\nlabel = "x"\n')
     with pytest.raises(ConfigError):
         load_config(tmp_path)
+
+
+# Removed keys left in the file (ADR 0052, technical design 4.10): m-obsolete-config
+
+
+def test_the_obsolete_keys_are_the_designed_ones() -> None:
+    assert config_module.OBSOLETE_CONFIG_KEYS == (
+        "agents.codex",
+        "agents.mise",
+        "limits.lane_b",
+        "usage_limit_patterns.codex",
+        "main.agent",
+        "merge.mode",
+    )
+
+
+def test_no_file_and_a_clean_file_have_no_obsolete_keys(tmp_path: Path) -> None:
+    assert load_config(tmp_path).obsolete_config_keys == ()
+    write(
+        config_path(tmp_path),
+        '[agents]\nclaude = "/opt/c"\n\n[limits]\ntotal = 2\nlane_a = 1\n'
+        '\n[usage_limit_patterns]\nclaude = ["x"]\n',
+    )
+    assert load_config(tmp_path).obsolete_config_keys == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ('[agents]\ncodex = "/opt/codex"\n', "agents.codex"),
+        ('[agents]\nmise = "/opt/mise"\n', "agents.mise"),
+        ("[limits]\nlane_b = 1\n", "limits.lane_b"),
+        ('[usage_limit_patterns]\ncodex = ["x"]\n', "usage_limit_patterns.codex"),
+        ('[main]\nagent = "claude"\n', "main.agent"),
+        ('[merge]\nmode = "cloud"\n', "merge.mode"),
+    ],
+)
+def test_each_removed_key_is_reported(tmp_path: Path, text: str, key: str) -> None:
+    write(config_path(tmp_path), text)
+    assert load_config(tmp_path).obsolete_config_keys == (key,)
+
+
+@pytest.mark.parametrize("text", ["[main]\n", "[merge]\n", "[agents]\n", "[limits]\n"])
+def test_an_empty_table_is_not_a_removed_key(tmp_path: Path, text: str) -> None:
+    write(config_path(tmp_path), text)
+    assert load_config(tmp_path).obsolete_config_keys == ()
+
+
+def test_removed_keys_come_in_the_designed_order(tmp_path: Path) -> None:
+    write(
+        config_path(tmp_path),
+        '[merge]\nmode = "cloud"\n\n[main]\nagent = "claude"\n'
+        '\n[usage_limit_patterns]\ncodex = ["x"]\nclaude = ["y"]\n'
+        "\n[limits]\nlane_b = 2\ntotal = 3\n"
+        '\n[agents]\nmise = "/opt/mise"\nclaude = "/opt/c"\ncodex = "/opt/codex"\n',
+    )
+    settings = load_config(tmp_path)
+    assert settings.obsolete_config_keys == config_module.OBSOLETE_CONFIG_KEYS
+    assert settings.claude_path == Path("/opt/c")
+    assert settings.limits == Limits(total=3, lane_a=2)
+
+
+@pytest.mark.parametrize(
+    "text", ['[main]\nagent = "codex"\n', '[merge]\nmode = "local"\n']
+)
+def test_other_values_of_removed_keys_are_still_errors(
+    tmp_path: Path, text: str
+) -> None:
+    write(config_path(tmp_path), text)
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
+
+
+def test_a_notify_table_is_not_an_obsolete_key(tmp_path: Path) -> None:
+    write(config_path(tmp_path), '[notify]\nmethod = "none"\n')
+    settings = load_config(tmp_path)
+    assert settings.notify_config_obsolete is True
+    assert settings.obsolete_config_keys == ()

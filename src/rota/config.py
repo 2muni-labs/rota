@@ -102,6 +102,17 @@ class Limits:
     lane_a: int = 2
 
 
+# Settings removed by ADR 0052, in the order rota doctor reports them.
+OBSOLETE_CONFIG_KEYS: tuple[str, ...] = (
+    "agents.codex",
+    "agents.mise",
+    "limits.lane_b",
+    "usage_limit_patterns.codex",
+    "main.agent",
+    "merge.mode",
+)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Config:
     """Contents of ~/.rota/config."""
@@ -111,6 +122,7 @@ class Config:
     reservation_ttl_min: int = 10
     limits: Limits = field(default_factory=Limits)
     notify_config_obsolete: bool = False
+    obsolete_config_keys: tuple[str, ...] = ()
     claude_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
