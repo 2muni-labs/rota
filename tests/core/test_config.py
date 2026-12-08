@@ -1,5 +1,4 @@
 import dataclasses
-import json
 import re
 import threading
 import tomllib
@@ -7,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from rota import config as config_module
 from rota import doctor, gate
 from rota.config import (
     GATE_TIMEOUT_DEFAULT_MIN,
@@ -24,7 +24,6 @@ from rota.config import (
     home_relative,
     load_config,
     load_targets,
-    notify_state_path,
     rota_home,
     state_db_path,
     target_paths,
@@ -76,10 +75,6 @@ def test_rota_home_reads_the_process_environment_by_default(
 def test_rota_home_must_be_absolute() -> None:
     with pytest.raises(ConfigError):
         rota_home({"ROTA_HOME": "relative/path"})
-
-
-def test_notify_state_sits_directly_in_rota_home() -> None:
-    assert notify_state_path(Path("/x/.rota")) == Path("/x/.rota/notify.json")
 
 
 def test_state_db_and_config_sit_directly_in_rota_home() -> None:
@@ -474,8 +469,7 @@ def test_missing_config_means_design_defaults(tmp_path: Path) -> None:
     assert config.retention_days == 30
     assert config.reservation_ttl_min == 10
     assert config.limits == Limits(total=3, lane_a=2)
-    assert config.notify_method == "none"
-    assert config.notify_topic is None
+    assert config.notify_config_obsolete is False
     assert config.claude_path is None
 
 
@@ -506,10 +500,6 @@ total = 4
 lane_b = 1
 lane_a = 3
 
-[notify]
-method = "ntfy"
-topic = "hard-to-guess-topic_0001"
-
 [agents]
 codex = "~/bin/codex"
 claude = "/opt/claude"
@@ -522,8 +512,7 @@ claude = ["limit one", "limit two"]
     assert config.retention_days == 7
     assert config.reservation_ttl_min == 5
     assert config.limits == Limits(total=4, lane_a=3)
-    assert config.notify_method == "ntfy"
-    assert config.notify_topic == "hard-to-guess-topic_0001"
+    assert config.notify_config_obsolete is False
     assert config.claude_path == Path("/opt/claude")
     assert config.usage_limit_patterns == {"claude": ("limit one", "limit two")}
 
@@ -584,73 +573,49 @@ def test_codex_usage_patterns_are_ignored(tmp_path: Path) -> None:
     assert "only codex" not in patterns["claude"]
 
 
-def test_notify_topic_stays_out_of_repr(tmp_path: Path) -> None:
-    write(
-        config_path(tmp_path),
-        '[notify]\nmethod = "ntfy"\ntopic = "hard-to-guess-topic_0001"\n',
-    )
-    assert "hard-to-guess-topic_0001" not in repr(load_config(tmp_path))
+# [notify] after the phone notifications were retired (ADR 0051, technical design 4.12)
 
-
-VALID_TOPIC = "Abc_def-123456789012"
-
-
-def notify_text(topic: str) -> str:
-    return f'[notify]\nmethod = "ntfy"\ntopic = {json.dumps(topic)}\n'
+TOPIC = "hard-to-guess-topic_0001"
 
 
 @pytest.mark.parametrize(
-    "topic",
-    [
-        VALID_TOPIC,
-        "a" * 20,
-        "Z" * 64,
-        "0123456789_-ABCDEFGHIJ",
-        "-" * 20,
-        "zq7Kx9mP2vLw4RtY8nBcHs3D",
-    ],
+    "text", ['[notify]\nmethod = "none"\n', "[notify]\n"], ids=["none", "empty"]
 )
-def test_valid_topics_are_accepted(tmp_path: Path, topic: str) -> None:
-    write(config_path(tmp_path), notify_text(topic))
-    assert load_config(tmp_path).notify_topic == topic
+def test_an_inert_notify_table_loads_and_is_marked_obsolete(
+    tmp_path: Path, text: str
+) -> None:
+    write(config_path(tmp_path), text)
+    assert load_config(tmp_path).notify_config_obsolete is True
 
 
 @pytest.mark.parametrize(
-    "topic",
+    "text",
     [
-        "a" * 19,
-        "short",
-        "x",
-        "a" * 65,
-        "b" * 200,
-        "abcdefghij/klmnopqrst",
-        "abcdefghij?klmnopqrst",
-        "abcdefghij#klmnopqrst",
-        "abcdefghij klmnopqrst",
-        "abcdefghij.klmnopqrst",
-        "abcdefghij%2Fklmnopqr",
-        "../abcdefghijklmnopqrst",
-        "abcdefghijklmnopqrst\n",
-        "abcdefghijklmnopqrstü",
-        "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔ",
+        f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n',
+        f'[notify]\nmethod = "none"\ntopic = "{TOPIC}"\n',
+        f'[notify]\ntopic = "{TOPIC}"\n',
+        f'[notify]\nmethod = "{TOPIC}"\n',
+        '[notify]\nmethod = "ntfy"\n',
     ],
 )
-def test_malformed_topics_raise_without_the_value(tmp_path: Path, topic: str) -> None:
-    write(config_path(tmp_path), notify_text(topic))
+def test_a_notify_table_that_would_send_is_refused_without_its_values(
+    tmp_path: Path, text: str
+) -> None:
+    write(config_path(tmp_path), text)
     with pytest.raises(ConfigError) as caught:
         load_config(tmp_path)
+    assert "[notify]" in str(caught.value)
     error: BaseException | None = caught.value
     while error is not None:
-        assert topic not in str(error)
+        assert TOPIC not in str(error)
         error = error.__cause__ or error.__context__
 
 
-def test_a_topic_with_method_none_is_still_refused(tmp_path: Path) -> None:
-    write(
-        config_path(tmp_path), f'[notify]\nmethod = "none"\ntopic = "{VALID_TOPIC}"\n'
-    )
-    with pytest.raises(ConfigError):
-        load_config(tmp_path)
+def test_the_config_has_no_notification_fields() -> None:
+    names = {item.name for item in dataclasses.fields(Config)}
+    assert not {"notify_method", "notify_topic"} & names
+    assert not hasattr(config_module, "notify_state_path")
+    assert not hasattr(config_module, "NOTIFICATION_TOPIC_PATTERN")
 
 
 def test_config_is_frozen() -> None:
@@ -677,10 +642,9 @@ def test_config_is_frozen() -> None:
         "[limits]\ntotal = 1.5\n",
         "[limits]\nlane_a = 0\n",
         '[notify]\nmethod = "mail"\n',
-        '[notify]\nmethod = "ntfy"\n',
         '[notify]\nmethod = "ntfy"\ntopic = ""\n',
-        '[notify]\nmethod = "none"\ntopic = "x"\n',
         "[notify]\nunknown = 1\n",
+        "notify = 1\n",
         '[agents]\ncodex = "relative/codex"\n',
         "[agents]\ncodex = 1\n",
         '[agents]\ngemini = "/opt/g"\n',

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import notify, selfcheck
+from rota import selfcheck
 from rota.selfcheck import CurrentCheck, SwitchReport
 from selfcheck_support import RESOLVED, binary_bytes, make_hub
 from test_selfcheck import World, lock_is_free, pins_sha
@@ -115,17 +115,6 @@ def hold_lock(world: World):  # type: ignore[no-untyped-def]
     stream = (world.rota_home / "agents.json.lock").open("a")
     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
     return stream
-
-
-# notify
-
-
-def test_agent_unverified_is_a_known_event() -> None:
-    notify.validate_event("agent_unverified")
-    assert (
-        notify.dedup_key("agent_unverified", target="claude")
-        == "claude|agent_unverified|"
-    )
 
 
 # State format
