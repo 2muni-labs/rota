@@ -4,6 +4,7 @@ git runs for real on local repositories with frozen commit dates. uv, the instal
 rota and the GitHub release lookup are fakes; the real uv tool install never runs.
 """
 
+import dataclasses
 import fcntl
 import json
 import sqlite3
@@ -240,7 +241,6 @@ class World:
     conn: sqlite3.Connection
     runner: FakeRunner
     releases: FakeReleases
-    notes: list[tuple[str, str]]
     clock: Clock
     uv: Path | None = UV
     rota: Path | None = ROTA
@@ -254,7 +254,6 @@ class World:
             installed_version=self.runner.installed,
             run=self.runner,
             release=self.releases,
-            notify=self.note,
             now=self.clock,
         )
 
@@ -275,9 +274,6 @@ class World:
             dry_run=dry_run,
         )
 
-    def note(self, event: str, tag: str, target: str) -> None:
-        self.notes.append((event, tag) if not target else (event, tag, target))
-
     @property
     def record_path(self) -> Path:
         return self.rota_home / "upgrade.json"
@@ -297,7 +293,6 @@ def world(repos: Repos, rota_home: Path, conn: sqlite3.Connection) -> World:
         conn=conn,
         runner=FakeRunner(db=rota_home / "state.db"),
         releases=FakeReleases(),
-        notes=[],
         clock=Clock(),
     )
 
@@ -378,6 +373,11 @@ def test_the_constants_match_the_design() -> None:
         "rolled_back": 20,
         "failed": 70,
     }
+
+
+def test_the_environment_has_no_notifier() -> None:
+    # ADR 0051: upgrade results stay in upgrade.json and the events table only.
+    assert "notify" not in {item.name for item in dataclasses.fields(UpgradeEnv)}
 
 
 @pytest.mark.parametrize(
@@ -471,7 +471,7 @@ def test_no_new_tag_is_none_and_fast_forwards_the_hub(world: World) -> None:
     assert git(world.repos.hub, "rev-parse", "HEAD") == head
     assert world.record()["last"]["outcome"] == "none"
     assert world.record()["installed_at"] is None
-    assert world.runner.calls == [] and world.notes == []
+    assert world.runner.calls == []
 
 
 def test_a_moved_tag_is_refused_as_a_mismatch(world: World) -> None:
@@ -483,7 +483,6 @@ def test_a_moved_tag_is_refused_as_a_mismatch(world: World) -> None:
         "tag_mismatch",
         None,
     )
-    assert world.notes == [("upgrade_failed", "")]
     assert world.runner.calls == []
     assert world.record()["last"]["reason"] == "tag_mismatch"
 
@@ -498,7 +497,6 @@ def test_a_failed_fetch_is_busy(world: World) -> None:
     )
     report = world.run()
     assert (report.outcome, report.reason) == (UpgradeOutcome.BUSY, "fetch_failed")
-    assert world.notes == [] and world.runner.calls == []
 
 
 def test_the_largest_new_tag_is_the_candidate(world: World) -> None:
@@ -535,7 +533,6 @@ def test_a_tag_off_main_is_refused(world: World) -> None:
         "not_on_main",
         "v0.27.0",
     )
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["tags"]["v0.27.0"] == {
         "outcome": "refused",
         "reason": "not_on_main",
@@ -595,7 +592,6 @@ def test_a_tag_without_a_workflow_release_is_refused(
         "v0.27.0",
     )
     assert world.releases.calls == ["v0.27.0"]
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["tags"]["v0.27.0"]["outcome"] == "refused"
     assert world.runner.calls == []
     assert world.pauses() == []
@@ -607,7 +603,6 @@ def test_a_failed_release_lookup_is_busy_and_not_recorded(world: World) -> None:
     report = world.run()
     assert (report.outcome, report.reason) == (UpgradeOutcome.BUSY, "release_lookup")
     assert "v0.27.0" not in world.record().get("tags", {})
-    assert world.notes == [] and world.runner.calls == []
     assert world.pauses() == []
 
 
@@ -616,10 +611,9 @@ def test_auto_skips_a_refused_tag_but_a_named_run_retries_it(world: World) -> No
     world.releases.answers["v0.27.0"] = None
     assert world.run().outcome is UpgradeOutcome.REFUSED
     world.releases.calls.clear()
-    world.notes.clear()
     skipped = world.run()
     assert (skipped.outcome, skipped.skipped_tag) == (UpgradeOutcome.NONE, "v0.27.0")
-    assert world.releases.calls == [] and world.notes == []
+    assert world.releases.calls == []
     world.releases.answers["v0.27.0"] = GOOD
     retried = world.run(auto=False, tag="v0.27.0")
     assert retried.outcome is UpgradeOutcome.INSTALLED
@@ -651,7 +645,7 @@ def test_an_active_task_keeps_the_pause_and_is_busy(
         "v0.27.0",
     )
     assert world.pauses() == [PAUSE_REASON]
-    assert world.runner.calls == [] and world.notes == []
+    assert world.runner.calls == []
     assert report.hub_updated is True
 
 
@@ -714,7 +708,6 @@ def test_the_pause_times_out_after_two_hours(world: World) -> None:
     report = world.run()
     assert (report.outcome, report.reason) == (UpgradeOutcome.BUSY, "busy_timeout")
     assert world.pauses() == []
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["tags"]["v0.27.0"] == {
         "outcome": "busy_timeout",
         "reason": "busy_timeout",
@@ -758,7 +751,7 @@ def test_a_dry_run_reports_ready_without_side_effects(world: World) -> None:
     assert git(world.repos.hub, "rev-parse", "HEAD") == head
     assert world.pauses() == []
     assert not world.record_path.exists()
-    assert world.runner.calls == [] and world.notes == []
+    assert world.runner.calls == []
     assert not (world.rota_home / "backups").exists()
 
 
@@ -816,7 +809,6 @@ def test_an_install_backs_up_installs_checks_and_records(world: World) -> None:
         assert payload["hook_event_name"] == "PreToolUse"
     assert {call.timeout for call in calls[1:]} == {CHECK_TIMEOUT_SEC}
     assert world.pauses() == []
-    assert world.notes == []
     record = world.record()
     assert record["installed_at"] == NOW.isoformat()
     assert record["last"]["outcome"] == "installed"
@@ -878,7 +870,6 @@ def test_a_failed_check_rolls_back(world: World, broken: str, reason: str) -> No
     ]
     assert world.runner.installed == OLD
     assert world.pauses() == []
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["tags"]["v0.27.0"] == {
         "outcome": "rolled_back",
         "reason": reason,
@@ -940,7 +931,6 @@ def test_a_failed_rollback_fails_and_keeps_the_pause(world: World, how: str) -> 
     assert (report.outcome, report.reason) == (UpgradeOutcome.FAILED, "check_guard")
     assert EXIT_CODES[report.outcome] == 70
     assert world.pauses() == [PAUSE_REASON]
-    assert world.notes == [("upgrade_failed", "v0.27.0")]
     assert world.record()["tags"]["v0.27.0"]["outcome"] == "failed"
     assert world.record()["last"]["outcome"] == "failed"
 

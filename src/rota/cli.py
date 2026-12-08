@@ -565,17 +565,6 @@ def _upgrade(
     def now() -> datetime:
         return datetime.now(UTC)
 
-    def send(event: str, tag: str, target: str) -> None:
-        notify.send(
-            event,
-            settings=settings,
-            rota_home=rota_home,
-            home=Path.home(),
-            now=now(),
-            target=target,
-            level=tag,
-        )
-
     env = upgrade.UpgradeEnv(
         rota_home=rota_home,
         hub=hub,
@@ -584,7 +573,6 @@ def _upgrade(
         installed_version=importlib.metadata.version("rota"),
         run=run,
         release=release,
-        notify=send,
         now=now,
         targets=tuple(sorted(targets)),
         tmux=_find_executable("tmux"),
@@ -831,14 +819,6 @@ def _track(
                         now=datetime.now(UTC),
                         token_provider=lambda: credentials.issue_token(
                             rota_home, secrets
-                        ),
-                        notify_failure=lambda name=target.name: _send_notification(
-                            "doctor_track_failed",
-                            settings=settings,
-                            rota_home=rota_home,
-                            home=Path.home(),
-                            secrets=secrets,
-                            target=name,
                         ),
                         dry_run=args.dry_run,
                     )
@@ -1580,29 +1560,14 @@ def _command(
         if args.pr is not None:
             wait = waiter.wait_for_pull_request
             value = args.pr
-            pr_url = waiter.pull_request_url(value, github=target.github)
-            notification_task_id = f"pr-{pr_url.rsplit('/', 1)[1]}"
-            notification_target = session_target
         else:
             wait = waiter.wait_for_merge
             value = task_id
-            notification_task_id = task_id
-            notification_target = task.target
         report = wait(
             conn,
             value,
             target=target,
             token=lambda: credentials.issue_token(rota_home, secrets),
-            notify=lambda event: _send_notification(
-                event,
-                settings=settings,
-                rota_home=rota_home,
-                home=home,
-                secrets=secrets,
-                target=notification_target,
-                task_id=notification_task_id,
-                dedup=True,
-            ),
             interval_sec=args.interval,
             max_wait_min=args.max_wait,
         )

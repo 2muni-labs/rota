@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import config, credentials, notify, plans, store, tracking, tracksync
+from rota import config, credentials, plans, store, tracking, tracksync
 from rota.cli import main
 from rota.models import Grade, Lane, Task, TaskState
 from rota.tracksync import Change, SyncReport, Wanted
@@ -22,7 +22,6 @@ ALPHA = "alpha"
 BETA = "beta"
 REPO = "Owner/Alpha"
 TOKEN = "gh" + "s_" + "t0ken" * 8
-TOPIC = "topic-" + "q" * 20
 USAGE = 64
 REFUSED = 64
 
@@ -152,7 +151,6 @@ def report(
         "written": (),
         "failed": (),
         "changes": (),
-        "notified": False,
     }
     values.update(fields)
     return SyncReport(**values)
@@ -370,33 +368,15 @@ def test_sync_token_comes_from_the_app_and_never_shows(
     assert TOKEN not in json.dumps(data)
 
 
-def test_sync_failure_notification(
-    rota: Call, fake_sync: FakeSync, monkeypatch: pytest.MonkeyPatch, env: Path
+def test_sync_passes_no_notifier_and_reports_failures(
+    rota: Call, fake_sync: FakeSync
 ) -> None:
-    write(config.config_path(env), f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n')
-    config.config_path(env).chmod(0o600)
-    sent: list[tuple[str, dict[str, object]]] = []
-
-    def send(event: str, **kwargs: object) -> notify.Outcome:
-        sent.append((event, kwargs))
-        return notify.Outcome.SENT
-
-    monkeypatch.setattr(notify, "send", send)
-
-    def notify_and_leak(call: dict[str, object]) -> None:
-        call["notify_failure"]()  # type: ignore[operator]
-        if call["target"] == BETA:
-            raise RuntimeError(f"leaked {TOPIC}")
-
-    fake_sync.action = notify_and_leak
+    fake_sync.reports[BETA] = report(BETA, "failed", failed=(("*", "auth_failed"),))
     code, data = rota("track", "sync", "--all")
     assert code == 20
-    assert [(event, kwargs["target"]) for event, kwargs in sent] == [
-        ("doctor_track_failed", ALPHA),
-        ("doctor_track_failed", BETA),
-    ]
-    assert sent[0][1]["rota_home"] == env
-    assert TOPIC not in json.dumps(data)
+    assert [call["target"] for call in fake_sync.calls] == [ALPHA, BETA]
+    assert all("notify_failure" not in call for call in fake_sync.calls)
+    assert all("notified" not in item for item in data["reports"])
 
 
 def test_sync_runs_the_real_engine_without_a_tracking_file(

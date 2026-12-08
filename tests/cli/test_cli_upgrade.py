@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import credentials, github, notify, upgrade
+from rota import credentials, github, upgrade
 from rota.upgrade import UpgradeEnv, UpgradeOutcome, UpgradeReport
 from test_cli import USAGE, Call, Env, assert_error, env, rota  # noqa: F401
 
@@ -328,35 +328,6 @@ def test_a_token_failure_is_a_lookup_failure(
     captured.during = during
     assert rota("upgrade")[0] == 0
     assert raised == [True]
-
-
-def test_notifications_carry_the_tag_as_the_level_and_the_target(
-    rota: Call,
-    env: Env,
-    captured: Captured,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_targets(env)
-    sent: list[tuple[str, dict]] = []
-
-    def fake_send(event: str, **kwargs: object) -> notify.Outcome:
-        sent.append((event, kwargs))
-        return notify.Outcome.DISABLED
-
-    monkeypatch.setattr(notify, "send", fake_send)
-
-    def during(built: UpgradeEnv) -> None:
-        built.notify("upgrade_done", "v0.27.0", "sample")
-        built.notify("upgrade_failed", "v0.27.0", "")
-
-    captured.during = during
-    assert rota("upgrade")[0] == 0
-    assert [event for event, _ in sent] == ["upgrade_done", "upgrade_failed"]
-    assert [kwargs["target"] for _, kwargs in sent] == ["sample", ""]
-    kwargs = sent[0][1]
-    assert kwargs["level"] == "v0.27.0"
-    assert kwargs["rota_home"] == env.rota_home
-    assert kwargs["home"] == env.home
 
 
 # --resume-only (ADR 0034)

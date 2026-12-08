@@ -2198,7 +2198,7 @@ def test_wait_refuses_a_branch_without_required_checks(
 
 
 @pytest.mark.usefixtures("target", "fast_wait")
-def test_wait_notifies_needs_user_once_for_the_task(
+def test_wait_records_needs_user_once_and_sends_nothing(
     rota: Call, env: Env, reviews: FakeReview, sent: list[dict[str, object]]
 ) -> None:
     insert(env, pr_url=URL)
@@ -2208,32 +2208,7 @@ def test_wait_notifies_needs_user_once_for_the_task(
     code, data = rota("wait", TASK, "--merged")
     assert code == 0, data
     assert data["notified"] == ["user_wait"]
-    assert len(sent) == 1
-    assert_notified(sent[0], env, "user_wait")
-    assert sent[0]["dedup"] is True
-
-
-@pytest.mark.usefixtures("target", "fast_wait")
-def test_a_failed_notification_does_not_change_the_wait(
-    rota: Call,
-    env: Env,
-    reviews: FakeReview,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    insert(env, pr_url=URL)
-    add_token_script(env)
-
-    def failed(event: str, **kwargs: object) -> notify.Outcome:
-        raise RuntimeError(f"cannot send with {TOKEN}")
-
-    monkeypatch.setattr(notify, "send", failed)
-    waiting = pr_review(labels=("needs-user",))
-    reviews.states = [waiting, pr_review("MERGED")]
-    code, data = rota("wait", TASK, "--merged")
-    assert code == 0, data
-    assert data["notified"] == ["user_wait"]
-    assert TOKEN not in capsys.readouterr().err
+    assert sent == []
 
 
 @pytest.mark.parametrize(
@@ -2344,11 +2319,8 @@ def test_wait_passes_its_options_and_the_target_to_the_waiter(
     assert callable(seen["token"])
     # Nothing is issued until the waiter asks for a token.
     assert token_call_count(env) == 0
-    notify_event = seen["notify"]
-    assert callable(notify_event)
-    notify_event("review_stalled")
-    assert len(sent) == 1
-    assert_notified(sent[0], env, "review_stalled")
+    assert "notify" not in seen
+    assert sent == []
 
 
 def test_wait_without_merged_is_a_usage_error(rota: Call, env: Env) -> None:
@@ -2525,7 +2497,7 @@ def test_wait_pr_exits_63_when_the_head_is_behind(
 
 
 @pytest.mark.usefixtures("pr_session", "fast_pr_wait")
-def test_wait_pr_notifies_with_the_pull_request_number(
+def test_wait_pr_records_needs_user_and_sends_nothing(
     rota: Call, env: Env, reviews: FakeReview, sent: list[dict[str, object]]
 ) -> None:
     add_token_script(env)
@@ -2534,8 +2506,7 @@ def test_wait_pr_notifies_with_the_pull_request_number(
     code, data = rota("wait", "--pr", URL, "--merged")
     assert code == 0, data
     assert data["notified"] == ["user_wait"]
-    assert len(sent) == 1
-    assert_notified(sent[0], env, "user_wait", task_id="pr-7")
+    assert sent == []
 
 
 @pytest.mark.usefixtures("pr_session")
@@ -2650,11 +2621,8 @@ def test_wait_pr_passes_its_options_and_the_target_to_the_waiter(
     )
     assert callable(seen["token"])
     assert token_call_count(env) == 0
-    notify_event = seen["notify"]
-    assert callable(notify_event)
-    notify_event("review_stalled")
-    assert len(sent) == 1
-    assert_notified(sent[0], env, "review_stalled", task_id=f"pr-{number}")
+    assert "notify" not in seen
+    assert sent == []
 
 
 @pytest.mark.usefixtures("pr_session")

@@ -100,7 +100,6 @@ class UpgradeEnv:
     installed_version: str
     run: Runner
     release: Callable[[str], github.Release | None]
-    notify: Callable[[str, str, str], None]
     now: Callable[[], datetime]
     targets: tuple[str, ...] = ()
     tmux: Path | None = None
@@ -256,7 +255,7 @@ def _resume_check(
 
 
 def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
-    """Record and notify every automatic resume that never started a session."""
+    """Record every automatic resume that never started a session."""
     stuck: list[str] = []
     for target in sorted(env.targets):
         with store.transaction(conn):
@@ -294,8 +293,6 @@ def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
                 at=now.isoformat(),
                 note=str(spawn_id),
             )
-        with suppress(Exception):
-            env.notify("resume_stuck", "", target)
         stuck.append(target)
     return tuple(stuck)
 
@@ -768,7 +765,6 @@ def run_upgrade(
         if dry_run:
             return report
         outcome, reason = report.outcome, report.reason
-        notification = None
         if outcome == UpgradeOutcome.INSTALLED:
             installed_at = env.now().isoformat()
         elif (
@@ -788,10 +784,6 @@ def run_upgrade(
                     "reason": reason,
                     "at": env.now().isoformat(),
                 }
-            notification = "upgrade_failed"
-        if notification is not None:
-            with suppress(Exception):
-                env.notify(notification, report.tag or "", "")
 
         if outcome in (UpgradeOutcome.NONE, UpgradeOutcome.INSTALLED) or (
             outcome == UpgradeOutcome.BUSY
@@ -799,9 +791,5 @@ def run_upgrade(
         ):
             report = replace(report, hub_updated=_fast_forward(env.hub))
             report = _resume_report(conn, env, report, installed_at=installed_at)
-            if outcome == UpgradeOutcome.INSTALLED:
-                for target in report.stale:
-                    with suppress(Exception):
-                        env.notify("upgrade_done", report.tag or "", target)
         _write_record(path, report, installed_at, tags)
         return report

@@ -167,19 +167,6 @@ class Hub:
         return [call[:3] for call in self.calls if call[0] in ("add", "remove")]
 
 
-class Notes:
-    """Records the events rota wait asks to notify."""
-
-    def __init__(self) -> None:
-        self.events: list[str] = []
-        self.error: Exception | None = None
-
-    def __call__(self, event: str) -> None:
-        self.events.append(event)
-        if self.error is not None:
-            raise self.error
-
-
 @pytest.fixture
 def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
     connection = store.connect(tmp_path / "state.db")
@@ -200,11 +187,6 @@ def tokens() -> Tokens:
 @pytest.fixture
 def time_() -> Time:
     return Time()
-
-
-@pytest.fixture
-def notes() -> Notes:
-    return Notes()
 
 
 def insert(
@@ -237,12 +219,11 @@ Wait = Callable[..., waiter.MergeWaitReport]
 
 
 @pytest.fixture
-def wait(conn: sqlite3.Connection, tokens: Tokens, time_: Time, notes: Notes) -> Wait:
+def wait(conn: sqlite3.Connection, tokens: Tokens, time_: Time) -> Wait:
     def call(**options: object) -> waiter.MergeWaitReport:
         values: dict[str, object] = {
             "target": TARGET,
             "token": tokens,
-            "notify": notes,
             "sleep": time_.sleep,
             "clock": time_.clock,
             "now": time_.wall,
@@ -531,7 +512,7 @@ def test_the_first_changes_requested_ends_the_wait(
 
 
 def test_a_second_changes_requested_notifies_once_and_keeps_waiting(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     again = pr(
@@ -545,7 +526,6 @@ def test_a_second_changes_requested_notifies_once_and_keeps_waiting(
     hub.states = [again, again, MERGED]
     report = wait()
     assert report.outcome is Outcome.MERGED
-    assert notes.events == ["changes_requested_again"]
     assert report.notified == ("changes_requested_again",)
     assert hub.label_calls() == []
 
@@ -578,46 +558,33 @@ def test_a_head_behind_a_branch_that_is_not_strict_keeps_going(
 
 
 def test_a_behind_head_waiting_for_the_user_is_still_behind(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     hub.states = [pr(labels=("needs-user",))]
     hub.comparison = Comparison(behind_by=2, files=(), truncated=False)
-    assert wait().outcome is Outcome.BEHIND
-    assert notes.events == []
+    report = wait()
+    assert report.outcome is Outcome.BEHIND
+    assert report.notified == ()
 
 
 # Waiting for the user
 
 
 def test_needs_user_notifies_once_and_keeps_waiting(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     waiting = pr(labels=("needs-user",))
     hub.states = [waiting, waiting, waiting, MERGED]
     report = wait()
     assert report.outcome is Outcome.MERGED
-    assert notes.events == ["user_wait"]
     assert report.notified == ("user_wait",)
     assert hub.label_calls() == []
 
 
-def test_a_failed_notification_does_not_change_the_wait(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
-) -> None:
-    insert(conn)
-    notes.error = RuntimeError("ntfy is down")
-    waiting = pr(labels=("needs-user",))
-    hub.states = [waiting, waiting, MERGED]
-    report = wait()
-    assert report.outcome is Outcome.MERGED
-    assert notes.events == ["user_wait"]
-    assert report.notified == ("user_wait",)
-
-
 def test_an_overridden_pull_request_gets_no_review_label(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     overridden = pr(labels=("review-overridden",))
@@ -625,7 +592,7 @@ def test_an_overridden_pull_request_gets_no_review_label(
     report = wait()
     assert report.outcome is Outcome.MERGED
     assert hub.label_calls() == []
-    assert notes.events == []
+    assert report.notified == ()
 
 
 # Required checks
@@ -674,7 +641,7 @@ NO_RUNNER = {"ci": CheckResult.UNACQUIRED}
 
 
 def test_a_check_without_a_runner_notifies_once_and_keeps_waiting(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     waiting = pr(checks=NO_RUNNER)
@@ -682,26 +649,25 @@ def test_a_check_without_a_runner_notifies_once_and_keeps_waiting(
     report = wait()
     assert report.outcome is Outcome.MERGED
     assert report.failed_checks == ()
-    assert notes.events == ["ci_no_runner"]
     assert report.notified == ("ci_no_runner",)
     # The label waits for the check to pass.
     assert hub.label_calls() == [("add", URL, "verify-light")]
 
 
 def test_a_check_without_a_runner_waits_until_the_limit(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     hub.repeat = pr(checks=NO_RUNNER)
     report = wait(max_wait_min=5)
     assert report.outcome is Outcome.LIMIT
     assert report.failed_checks == ()
-    assert notes.events == ["ci_no_runner"]
+    assert report.notified == ("ci_no_runner",)
     assert hub.label_calls() == []
 
 
 def test_a_failed_check_ends_the_wait_next_to_one_without_a_runner(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     hub.rules = RequiredChecks(names=("ci", "lint"), strict=True)
@@ -709,7 +675,7 @@ def test_a_failed_check_ends_the_wait_next_to_one_without_a_runner(
     report = wait()
     assert report.outcome is Outcome.CHECKS_FAILED
     assert report.failed_checks == ("lint",)
-    assert notes.events == []
+    assert report.notified == ()
 
 
 @pytest.mark.parametrize("other", list(CheckResult))
@@ -724,13 +690,14 @@ def test_a_check_without_a_runner_never_counts_as_passed(
 
 
 def test_a_check_without_a_runner_that_is_not_required_is_ignored(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     hub.states = [pr(checks={**PASSED, "extra": CheckResult.UNACQUIRED}), MERGED]
-    assert wait().outcome is Outcome.MERGED
+    report = wait()
+    assert report.outcome is Outcome.MERGED
     assert hub.label_calls() == [("add", URL, "verify-light")]
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_a_check_that_is_not_required_is_ignored(
@@ -803,16 +770,16 @@ def stale(
 
 
 def test_a_label_without_a_verdict_for_30_minutes_is_added_again_once(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn, grade=Grade.L3)
     hub.states = [stale(), MERGED]
-    wait()
+    report = wait()
     assert hub.label_calls() == [
         ("remove", URL, "verify-deep"),
         ("add", URL, "verify-deep"),
     ]
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_a_label_younger_than_30_minutes_is_left_alone(
@@ -843,7 +810,7 @@ def test_the_age_counts_from_the_last_time_the_label_was_added(
 
 
 def test_a_label_added_twice_without_a_verdict_notifies_once(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn, grade=Grade.L3)
     twice = pr(
@@ -857,7 +824,6 @@ def test_a_label_added_twice_without_a_verdict_notifies_once(
     hub.states = [twice, twice, MERGED]
     report = wait()
     assert hub.label_calls() == []
-    assert notes.events == ["review_stalled"]
     assert report.notified == ("review_stalled",)
 
 
@@ -884,13 +850,13 @@ def test_labels_before_the_last_fix_are_not_counted(
 
 
 def test_user_approved_stops_the_stall_check(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn, grade=Grade.L3)
     hub.states = [stale(labels=("user-approved",)), MERGED]
-    wait()
+    report = wait()
     assert hub.label_calls() == []
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_user_approved_is_never_touched(
@@ -906,8 +872,8 @@ def test_user_approved_is_never_touched(
     assert all(call[2] != "user-approved" for call in hub.label_calls())
 
 
-def test_several_notifications_are_each_sent_once_in_order(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+def test_several_events_are_each_recorded_once_in_order(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     waiting = pr(labels=("needs-user",))
@@ -917,7 +883,6 @@ def test_several_notifications_are_each_sent_once_in_order(
     )
     hub.states = [waiting, again, waiting, again, MERGED]
     report = wait()
-    assert notes.events == ["user_wait", "changes_requested_again"]
     assert report.notified == ("user_wait", "changes_requested_again")
 
 
@@ -993,13 +958,12 @@ def test_anything_else_is_refused(value: str) -> None:
 
 @pytest.fixture
 def wait_pr(
-    conn: sqlite3.Connection, tokens: Tokens, time_: Time, notes: Notes
+    conn: sqlite3.Connection, tokens: Tokens, time_: Time
 ) -> Callable[..., waiter.MergeWaitReport]:
     def call(pr_value: str = "7", **options: object) -> waiter.MergeWaitReport:
         values: dict[str, object] = {
             "target": TARGET,
             "token": tokens,
-            "notify": notes,
             "sleep": time_.sleep,
             "clock": time_.clock,
             "now": time_.wall,
@@ -1140,26 +1104,23 @@ def test_a_behind_head_without_a_task_ends_the_wait_before_any_label(
     assert hub.label_calls() == []
 
 
-def test_needs_user_without_a_task_notifies_once(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
-) -> None:
+def test_needs_user_without_a_task_notifies_once(hub: Hub, wait_pr: WaitPr) -> None:
     waiting = pr(labels=("needs-user",))
     hub.states = [waiting, waiting, MERGED]
     report = wait_pr()
-    assert notes.events == ["user_wait"]
     assert report.notified == ("user_wait",)
 
 
 def test_a_stalled_deep_label_without_a_task_is_added_again_once(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     hub.states = [stale(), MERGED]
-    wait_pr()
+    report = wait_pr()
     assert hub.label_calls() == [
         ("remove", URL, "verify-deep"),
         ("add", URL, "verify-deep"),
     ]
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_an_overridden_pull_request_without_a_task_gets_no_label(
@@ -1285,62 +1246,61 @@ def test_the_pr_wait_does_not_change_state_db(
 
 
 def test_a_user_pull_request_gets_no_label_and_notifies_user_merge_once(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     user = pr(author="User")
     hub.states = [user, user, user, MERGED]
     report = wait_pr()
     assert report.outcome is Outcome.MERGED
     assert hub.label_calls() == []
-    assert notes.events == ["user_merge"]
     assert report.notified == ("user_merge",)
     assert report.review_label is None
     assert report.checks == 4
 
 
 def test_a_user_pull_request_waits_for_its_checks_before_the_notice(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     hub.states = [pr(checks={}, author="User"), pr(author="User"), MERGED]
     report = wait_pr()
     assert report.outcome is Outcome.MERGED
-    assert notes.events == ["user_merge"]
+    assert report.notified == ("user_merge",)
     assert hub.label_calls() == []
 
 
 def test_a_user_pull_request_still_ends_on_a_failed_check(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     hub.states = [pr(checks={"ci": CheckResult.FAILED}, author="User")]
     report = wait_pr()
     assert report.outcome is Outcome.CHECKS_FAILED
     assert report.failed_checks == ("ci",)
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_a_user_pull_request_behind_a_strict_branch_is_behind(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     hub.comparison = Comparison(behind_by=1, files=(), truncated=False)
     hub.states = [pr(author="User")]
     report = wait_pr()
     assert report.outcome is Outcome.BEHIND
-    assert notes.events == []
+    assert report.notified == ()
     assert hub.label_calls() == []
 
 
 def test_a_user_pull_request_with_needs_user_notifies_user_wait(
-    hub: Hub, notes: Notes, wait_pr: WaitPr
+    hub: Hub, wait_pr: WaitPr
 ) -> None:
     waiting = pr(labels=("needs-user",), author="User")
     hub.states = [waiting, MERGED]
     report = wait_pr()
     assert report.outcome is Outcome.MERGED
-    assert notes.events == ["user_wait"]
+    assert report.notified == ("user_wait",)
 
 
 def test_a_labeled_user_pull_request_is_not_relabeled_when_stale(
-    hub: Hub, notes: Notes, time_: Time, wait_pr: WaitPr
+    hub: Hub, time_: Time, wait_pr: WaitPr
 ) -> None:
     labeled = pr(
         labels=("verify-deep",),
@@ -1351,28 +1311,28 @@ def test_a_labeled_user_pull_request_is_not_relabeled_when_stale(
     report = wait_pr()
     assert report.outcome is Outcome.MERGED
     assert hub.label_calls() == []
-    assert notes.events == ["user_merge"]
+    assert report.notified == ("user_merge",)
 
 
 @pytest.mark.parametrize("author", ["Bot", None, "Organization"])
 def test_other_authors_still_get_the_deep_label(
-    hub: Hub, notes: Notes, wait_pr: WaitPr, author: str | None
+    hub: Hub, wait_pr: WaitPr, author: str | None
 ) -> None:
     hub.states = [pr(author=author), MERGED]
-    wait_pr()
+    report = wait_pr()
     assert hub.label_calls() == [("add", URL, "verify-deep")]
-    assert notes.events == []
+    assert report.notified == ()
 
 
 def test_a_task_pull_request_ignores_the_author(
-    conn: sqlite3.Connection, hub: Hub, notes: Notes, wait: Wait
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
 ) -> None:
     insert(conn)
     hub.states = [pr(author="User"), MERGED]
     report = wait()
     assert report.outcome is Outcome.MERGED
     assert [call[0] for call in hub.label_calls()] == ["add"]
-    assert notes.events == []
+    assert report.notified == ()
 
 
 # [merge] mode user (technical design 5.6, m-merge-user-mode)

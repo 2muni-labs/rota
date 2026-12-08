@@ -5,6 +5,7 @@ gh 2.102.0 on 2026-11-18: closing an issue turns its item's Status into Done,
 reopening leaves the Status alone, and adding an item twice is harmless.
 """
 
+import dataclasses
 import fcntl
 import json
 import sqlite3
@@ -328,22 +329,18 @@ def api() -> FakeApi:
 
 
 class Run:
-    """Calls sync with the test's defaults and records sleeps and notifications."""
+    """Calls sync with the test's defaults and records sleeps."""
 
     def __init__(self, conn: sqlite3.Connection, rota_home: Path, api: FakeApi) -> None:
         self.conn = conn
         self.rota_home = rota_home
         self.api = api
         self.sleeps: list[float] = []
-        self.notifications = 0
         self.token_calls = 0
 
     def token(self) -> str:
         self.token_calls += 1
         return TOKEN
-
-    def notify(self) -> None:
-        self.notifications += 1
 
     def __call__(self, **overrides: object) -> tracksync.SyncReport:
         values: dict[str, object] = {
@@ -354,7 +351,6 @@ class Run:
             "home": self.rota_home.parent,
             "now": NOW,
             "token_provider": self.token,
-            "notify_failure": self.notify,
             "api": self.api,
             "sleep": self.sleeps.append,
         }
@@ -613,7 +609,6 @@ def test_first_run_imports_and_brings_github_in_step(
     assert report.failed == ()
     assert report.unchanged == 0
     assert report.changes == ()
-    assert report.notified is False
     assert run.token_calls == 1
     assert api.tokens == {TOKEN}
 
@@ -1156,44 +1151,50 @@ def test_the_lock_is_released_after_an_exception(run: Run, api: FakeApi) -> None
     assert run().outcome == "synced"
 
 
-def test_notification_only_when_failures_reach_three(run: Run, api: FakeApi) -> None:
+def test_each_failed_run_counts_one_consecutive_failure(
+    run: Run, api: FakeApi, conn: sqlite3.Connection
+) -> None:
     api.fail_numbers[1] = GitHubError("x")
-    outcomes = [run().notified for _ in range(5)]
-    assert outcomes == [False, False, True, False, False]
-    assert run.notifications == 1
+    counts = []
+    for _ in range(4):
+        assert run().outcome == "failed"
+        sync_run = tracking.get_run(conn, TARGET)
+        assert sync_run is not None
+        counts.append(sync_run.consecutive_failures)
+    assert counts == [1, 2, 3, 4]
 
 
-def test_a_success_resets_the_count(run: Run, api: FakeApi) -> None:
+def test_a_success_resets_the_count(
+    run: Run, api: FakeApi, conn: sqlite3.Connection
+) -> None:
     api.fail_numbers[1] = GitHubError("x")
     run()
     run()
     del api.fail_numbers[1]
     assert run().outcome == "synced"
+    sync_run = tracking.get_run(conn, TARGET)
+    assert sync_run is not None
+    assert sync_run.consecutive_failures == 0
     api.fail["get_project"] = GitHubError("x")  # fails every record on every run
-    assert [run().notified for _ in range(3)] == [False, False, True]
-
-
-def test_a_failing_notifier_does_not_break_the_run(run: Run, api: FakeApi) -> None:
-    def broken() -> None:
-        raise RuntimeError("ntfy down")
-
-    api.fail_numbers[1] = GitHubError("x")
     run()
-    run()
-    report = run(notify_failure=broken)
-    assert report.notified is False
-    assert report.outcome == "failed"
+    sync_run = tracking.get_run(conn, TARGET)
+    assert sync_run is not None
+    assert sync_run.consecutive_failures == 1
 
 
-def test_auth_failures_also_notify_on_the_third(run: Run) -> None:
+def test_auth_failures_also_count(run: Run, conn: sqlite3.Connection) -> None:
     def broken() -> str:
         raise RuntimeError("no token")
 
-    assert [run(token_provider=broken).notified for _ in range(3)] == [
-        False,
-        False,
-        True,
-    ]
+    for _ in range(3):
+        assert run(token_provider=broken).outcome == "failed"
+    sync_run = tracking.get_run(conn, TARGET)
+    assert sync_run is not None
+    assert (sync_run.consecutive_failures, sync_run.last_error) == (3, "auth_failed")
+
+
+def test_the_report_has_no_notified_field() -> None:
+    assert "notified" not in {f.name for f in dataclasses.fields(tracksync.SyncReport)}
 
 
 # Dry run
@@ -1208,7 +1209,6 @@ def test_dry_run_reads_only_and_writes_nothing(
     assert report.imported is False
     assert api.mutations() == []
     assert run.sleeps == []
-    assert run.notifications == 0
     assert snapshot(conn) == before
     assert tracking.repository(conn, TARGET) is None
     assert report.written == ()
@@ -1265,7 +1265,6 @@ def test_dry_run_token_failure(run: Run, conn: sqlite3.Connection) -> None:
     report = run(dry_run=True, token_provider=broken)
     assert (report.outcome, report.failed) == ("failed", (("*", "auth_failed"),))
     assert tracking.get_run(conn, TARGET) is None
-    assert run.notifications == 0
 
 
 # tracking.set_issue_url
