@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -13,18 +12,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rota import gate, lanes, proxy, results, store
+from rota import gate, lanes, results, store
 from rota.config import Config, Target, TargetPaths
-from rota.lanes import base, codex
-from rota.models import FailureReason, Lane, Outcome, Run, TaskState
+from rota.models import FailureReason, Outcome, Run, TaskState
 from rota.results import TaskResult
 from rota.taskfile import TaskFileError, parse_task
 
 TERM_GRACE_SEC = 10
 KILL_SUMMARY = "rota kill로 중단했습니다."
-PROXY_POLL_SEC = 0.5
-LANE_ERROR_SUMMARY = "Codex 실행 명령을 만들지 못했습니다"
-LANE_ERROR_DETAIL_LIMIT = 200
 
 
 class RunError(Exception):
@@ -301,26 +296,16 @@ def run_task(
         spec = parse_task(spec_text)
         if spec.id != task_id:
             raise RunError("Task spec id does not match the task")
-        if spec.lane is Lane.B:
-            base.load_hub_rules(environ)
-            proxy.load_proxy_hosts(Path(environ["ROTA_HUB"]))
-        else:
-            command = lanes.build_command(
-                spec=spec,
-                spec_text=spec_text,
-                worktree=worktree,
-                target=target,
-                config=config,
-                environ=environ,
-                log_label=label,
-            )
-    except (
-        OSError,
-        UnicodeError,
-        TaskFileError,
-        lanes.LaneError,
-        proxy.ProxyError,
-    ) as exc:
+        command = lanes.build_command(
+            spec=spec,
+            spec_text=spec_text,
+            worktree=worktree,
+            target=target,
+            config=config,
+            environ=environ,
+            log_label=label,
+        )
+    except (OSError, UnicodeError, TaskFileError, lanes.LaneError) as exc:
         raise RunError("Cannot read or start the task spec") from exc
 
     def substitute(
@@ -364,23 +349,12 @@ def run_task(
             ),
         )
     process = None
-    px: proxy.AllowlistProxy | None = None
-    tmpdir: Path | None = None
-    proxy_log = log_path.with_suffix(".proxy.log")
     first_finish: tuple[TaskResult, int | None] | None = None
 
     def finish(result: TaskResult, exit_code: int | None) -> TaskResult:
         nonlocal first_finish
         if first_finish is None:
             first_finish = result, exit_code
-        if px is not None:
-            px.stop()
-            if denials := px.denials():
-                note = (
-                    f"프록시가 연결 {len(denials)}건을 거부했습니다: "
-                    f"{log_label(proxy_log, environ)}"
-                )
-                result = append_note(result, note)
         return _finish_run(
             conn, run_id, task_id, destination, result, exit_code, substitute
         )
@@ -391,44 +365,6 @@ def run_task(
                 on_started()
             except Exception:
                 pass
-        if spec.lane is Lane.B:
-            try:
-                paths.logs.mkdir(parents=True, exist_ok=True)
-                hosts = proxy.load_proxy_hosts(Path(environ["ROTA_HUB"]))
-                tmpdir = Path(tempfile.mkdtemp(prefix="rota-codex-")).resolve()
-                listener = codex.fake_proxy_listener(environ)
-                if listener is None:
-                    px = proxy.AllowlistProxy(hosts, proxy_log)
-                else:
-                    px = proxy.AllowlistProxy(
-                        hosts, proxy_log, listener_factory=listener
-                    )
-                port = px.start()
-                command = lanes.build_command(
-                    spec=spec,
-                    spec_text=spec_text,
-                    worktree=worktree,
-                    target=target,
-                    config=config,
-                    environ=environ,
-                    log_label=label,
-                    codex_sandbox=codex.CodexSandbox(port=port, tmpdir=tmpdir),
-                )
-            except lanes.LaneError as exc:
-                detail = str(exc)[:LANE_ERROR_DETAIL_LIMIT]
-                summary = f"{LANE_ERROR_SUMMARY}: {detail}"
-                return finish(
-                    substitute(FailureReason.ABORTED, summary),
-                    None,
-                )
-            except Exception:
-                return finish(
-                    substitute(
-                        FailureReason.ABORTED,
-                        "프록시를 시작하지 못해 Codex를 실행하지 않았습니다.",
-                    ),
-                    None,
-                )
         try:
             paths.logs.mkdir(parents=True, exist_ok=True)
             source.unlink(missing_ok=True)
@@ -456,43 +392,19 @@ def run_task(
             return finish(result, None)
 
         timed_out = False
-        proxy_stopped = False
         store.set_run_process(
             conn,
             run_id,
             pid=process.pid,
             pid_started_at=process_started_at(process.pid),
         )
-        if px is not None:
-            deadline = time.monotonic() + task.timeout_sec
-            try:
-                while True:
-                    if not px.alive():
-                        stop_process(process)
-                        proxy_stopped = True
-                        break
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        stop_process(process)
-                        timed_out = True
-                        break
-                    try:
-                        process.wait(timeout=min(PROXY_POLL_SEC, remaining))
-                    except subprocess.TimeoutExpired:
-                        continue
-                    proxy_stopped = not px.alive()
-                    _send(process.pid, set(), signal.SIGKILL)
-                    break
-            finally:
-                px.stop()
+        try:
+            process.wait(timeout=task.timeout_sec)
+        except subprocess.TimeoutExpired:
+            stop_process(process)
+            timed_out = True
         else:
-            try:
-                process.wait(timeout=task.timeout_sec)
-            except subprocess.TimeoutExpired:
-                stop_process(process)
-                timed_out = True
-            else:
-                _send(process.pid, set(), signal.SIGKILL)
+            _send(process.pid, set(), signal.SIGKILL)
 
         # Collection moves a valid report, so serialize it with kill's finish too.
         with store.transaction(conn):
@@ -514,12 +426,6 @@ def run_task(
                     _reject_report(source, rejected)
                     result = substitute(
                         FailureReason.TIMEOUT, "작업 시간 상한을 초과했습니다."
-                    )
-                elif proxy_stopped:
-                    _reject_report(source, rejected)
-                    result = substitute(
-                        FailureReason.ABORTED,
-                        "프록시가 실행 중에 멈춰 Codex 실행을 중단했습니다.",
                     )
                 elif process.returncode < 0:
                     _reject_report(source, rejected)
@@ -550,20 +456,6 @@ def run_task(
                                 "유효한 결과 보고서를 받지 못했습니다.",
                             )
                     else:
-                        if (
-                            spec.lane is Lane.B
-                            and result.status is Outcome.DONE
-                            and codex.command_events(
-                                log_path.read_text(encoding="utf-8", errors="replace")
-                            )
-                            == 0
-                        ):
-                            result = replace(
-                                result,
-                                status=Outcome.FAILED,
-                                failure_reason=FailureReason.REPORT_MISSING,
-                                summary="명령 실행 이벤트가 없어 완료로 보지 않습니다.",
-                            )
                         if result.status is Outcome.DONE:
                             violations = gate.check_scope(
                                 worktree,
@@ -619,10 +511,3 @@ def run_task(
         except Exception as cleanup_error:
             exc.add_note(f"Failed to record the abort: {cleanup_error}")
         raise
-    finally:
-        try:
-            if px is not None:
-                px.stop()
-        finally:
-            if tmpdir is not None:
-                shutil.rmtree(tmpdir, ignore_errors=True)
