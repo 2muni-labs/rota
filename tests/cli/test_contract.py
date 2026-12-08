@@ -18,6 +18,8 @@ SCHEMAS = (
     ("events", 2),
     ("doctor", 1),
     ("versions", 1),
+    # versions.v2.json drops the codex agent (ADR 0052); v1 goes with the code.
+    ("versions", 2),
     ("roadmap", 1),
 )
 WORKSPACE = "workspace"
