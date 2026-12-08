@@ -1,6 +1,6 @@
 # rota
 
-`rota`는 메인 에이전트(Claude Code) 하나가 사용자 요청을 작업으로 나누고, 각 작업을 Claude·Codex 서브에이전트에게 격리된 git worktree에서 맡긴 뒤, 기계적인 게이트로 결과를 검증해 PR을 여는 전역 CLI입니다. 에이전트는 머지하지 않습니다. 머지는 사용자 계정의 예약 작업이 머지 정책에 따라 하거나 사용자가 직접 합니다.
+`rota`는 메인 에이전트(Claude Code) 하나가 사용자 요청을 작업으로 나누고, 각 작업을 Claude 서브에이전트에게 격리된 git worktree에서 맡긴 뒤, 기계적인 게이트로 결과를 검증해 PR을 여는 전역 CLI입니다. 에이전트는 머지하지 않습니다. 머지는 사용자 계정의 예약 작업이 머지 정책에 따라 하거나 사용자가 직접 합니다.
 
 이 저장소는 허브입니다. `rota` 패키지, 메인과 서브에이전트에 주입하는 규칙, 설계 문서가 여기에 있습니다.
 
@@ -18,7 +18,7 @@
 
 - macOS (게이트 샌드박스에 `sandbox-exec` 사용)
 - Python 3.14, [uv](https://docs.astral.sh/uv/)
-- Claude Code, Codex CLI, tmux, git, GitHub CLI(`gh`)
+- Claude Code, tmux, git, GitHub CLI(`gh`)
 - 대상 저장소에 설치된 GitHub App 봇 (push, PR, 이슈에 사용)
 
 ## 설치와 시작
