@@ -208,13 +208,6 @@ def test_invalid_models_are_refused(tmp_path: Path, where: str, models: object) 
         selfcheck.load_agents_state(path)
 
 
-def test_codex_entries_are_not_checked_for_models(tmp_path: Path) -> None:
-    codex = {"current": {**CURRENT, "models": "anything"}}
-    path = tmp_path / "agents.json"
-    path.write_text(_state({"current": CURRENT}, codex), encoding="utf-8")
-    selfcheck.load_agents_state(path)
-
-
 # The current record is filled once
 
 

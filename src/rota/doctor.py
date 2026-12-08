@@ -17,7 +17,6 @@ from rota import (
     lifecycle,
     notify,
     selfcheck,
-    selfcheck_codex,
     service,
     store,
     tracking,
@@ -36,7 +35,6 @@ STUCK_MARGIN_SEC: Final = 600
 EXPIRY_WARN_DAYS: Final = 7
 PAUSE_ITEMS: Final = {
     "claude_auth": "claude_auth",
-    "codex_auth": "codex_auth",
     "disk": "disk",
     "agent_versions": "agent_unverified",
 }
@@ -78,9 +76,6 @@ def run_doctor(
     check_current: Callable[
         ..., selfcheck.CurrentCheck
     ] = selfcheck.check_current_claude,
-    check_current_codex: Callable[
-        ..., selfcheck.CurrentCheck
-    ] = selfcheck_codex.check_current_codex,
     hub: Path | None = None,
     check_latest: Callable[..., tuple[CheckLevel, str | None]] = latest.check,
 ) -> DoctorReport:
@@ -121,13 +116,6 @@ def run_doctor(
                 if settings.claude_path is None
                 else check_current(
                     rota_home=rota_home, claude_path=settings.claude_path
-                )
-            )
-            currents["codex"] = (
-                selfcheck.CurrentCheck("error", "not_configured", None)
-                if settings.codex_path is None
-                else check_current_codex(
-                    rota_home=rota_home, codex_path=settings.codex_path
                 )
             )
             details = []
@@ -224,9 +212,14 @@ def run_doctor(
         process_item("main_session", name)
     for name in sorted(targets):
         process_item("track_sync", name)
+    # No item judges codex_auth any more, so a pause an older rota left would
+    # otherwise stop dispatch for good (ADR 0052).
+    try:
+        store.remove_pause(conn, "codex_auth")
+    except Exception as exc:
+        errors.append(f"codex_auth {type(exc).__name__}")
     for item in (
         "claude_auth",
-        "codex_auth",
         "github_app",
         "disk",
         "network",
@@ -337,10 +330,6 @@ def _command_check(
         if settings.claude_path is None:
             return failure_level, "not_configured"
         argv = [str(settings.claude_path), "auth", "status", "--json"]
-    elif item == "codex_auth":
-        if settings.codex_path is None:
-            return failure_level, "not_configured"
-        argv = [str(settings.codex_path), "login", "status"]
     elif item == "github_app":
         argv = [str(rota_home / "bin" / "ghapp-token.sh")]
     else:
@@ -359,8 +348,6 @@ def _command_check(
     if result.returncode != 0:
         return failure_level, f"exit={result.returncode}"
 
-    if item == "codex_auth":
-        return CheckLevel.OK, None
     if item == "github_app":
         if not result.stdout.strip():
             return failure_level, "empty"

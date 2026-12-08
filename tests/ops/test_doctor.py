@@ -19,7 +19,6 @@ from rota import (
     lifecycle,
     notify,
     selfcheck,
-    selfcheck_codex,
     service,
     store,
     tracking,
@@ -46,10 +45,9 @@ from rota.terminal import MainPaneStatus
 
 NOW = datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
 CLAUDE = Path("/abs/bin/claude")
-CODEX = Path("/abs/bin/codex")
 TOKEN = "ghs_doctor_test_token_value"
 GB = 10**9
-SETTINGS = Config(claude_path=CLAUDE, codex_path=CODEX, retention_days=30)
+SETTINGS = Config(claude_path=CLAUDE, retention_days=30)
 CLAUDE_OK = json.dumps(
     {
         "loggedIn": True,
@@ -69,7 +67,6 @@ class Harness:
         self.rota_home = rota_home
         self.results: dict[str, tuple[int, str] | Exception] = {
             "claude": (0, CLAUDE_OK),
-            "codex": (0, "Logged in using ChatGPT"),
             "token": (0, TOKEN + "\n"),
             "tailscale": (0, TAILSCALE_OK),
         }
@@ -87,17 +84,12 @@ class Harness:
         self.targets: dict[str, Target] = {}
         self.current: CurrentCheck | Exception = CurrentCheck("ok", None, "2.1.319")
         self.current_calls: list[dict[str, object]] = []
-        self.codex_current: CurrentCheck | Exception = CurrentCheck(
-            "ok", None, "0.160.0"
-        )
-        self.codex_calls: list[dict[str, object]] = []
 
     def run(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
         argv = list(argv)
         self.commands.append(argv)
         name = {
             str(CLAUDE): "claude",
-            str(CODEX): "codex",
             str(self.rota_home / "bin" / "ghapp-token.sh"): "token",
             "/usr/local/bin/tailscale": "tailscale",
         }[argv[0]]
@@ -152,12 +144,6 @@ class Harness:
             raise self.current
         return self.current
 
-    def check_current_codex(self, **kwargs: object) -> CurrentCheck:
-        self.codex_calls.append(kwargs)
-        if isinstance(self.codex_current, Exception):
-            raise self.codex_current
-        return self.codex_current
-
     def go(self, **overrides: object) -> DoctorReport:
         values: dict[str, object] = {
             "settings": SETTINGS,
@@ -173,7 +159,6 @@ class Harness:
             "collect": self.collect,
             "kill": self.kill,
             "check_current": self.check_current,
-            "check_current_codex": self.check_current_codex,
         }
         values.update(overrides)
         return run_doctor(self.conn, **values)  # type: ignore[arg-type]
@@ -241,7 +226,6 @@ def test_a_healthy_pass_reports_every_item_ok_and_sends_nothing(h: Harness) -> N
     report = h.go()
     assert [(c.item, c.level) for c in report.checks] == [
         ("claude_auth", CheckLevel.OK),
-        ("codex_auth", CheckLevel.OK),
         ("github_app", CheckLevel.OK),
         ("disk", CheckLevel.OK),
         ("network", CheckLevel.OK),
@@ -259,7 +243,6 @@ def test_the_commands_are_the_measured_ones(h: Harness, rota_home: Path) -> None
     h.go()
     assert h.commands == [
         [str(CLAUDE), "auth", "status", "--json"],
-        [str(CODEX), "login", "status"],
         [str(rota_home / "bin" / "ghapp-token.sh")],
         ["/usr/local/bin/tailscale", "status", "--json"],
     ]
@@ -269,7 +252,6 @@ def test_every_item_is_recorded(h: Harness, conn: sqlite3.Connection) -> None:
     h.go()
     assert {row.item for row in store.list_doctor_checks(conn)} == {
         "claude_auth",
-        "codex_auth",
         "github_app",
         "disk",
         "network",
@@ -351,7 +333,7 @@ def test_main_session_without_a_claude_path_is_a_warning(
 ) -> None:
     add_target(h, "one")
     record_for(rota_home, "one")
-    report = h.go(settings=Config(codex_path=CODEX))
+    report = h.go(settings=Config())
     found = check(report, "main_session", "one")
     assert (found.level, found.detail) == (CheckLevel.WARN, "not_configured")
     assert h.terminals == []
@@ -453,35 +435,9 @@ def test_no_field_of_the_claude_output_reaches_the_report(h: Harness) -> None:
 
 
 def test_a_missing_claude_path_fails_without_a_command(h: Harness) -> None:
-    report = h.go(settings=Config(codex_path=CODEX))
+    report = h.go(settings=Config())
     assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "not_configured")
     assert not any(argv[0] == str(CLAUDE) for argv in h.commands)
-
-
-# codex_auth
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ((0, "Logged in"), (CheckLevel.OK, None)),
-        ((1, "Not logged in"), (CheckLevel.FAIL, "exit=1")),
-        (OSError("private"), (CheckLevel.FAIL, "OSError")),
-    ],
-)
-def test_codex_auth_levels(
-    h: Harness,
-    value: tuple[int, str] | Exception,
-    expected: tuple[CheckLevel, str | None],
-) -> None:
-    h.results["codex"] = value
-    assert result_of(h.go(), "codex_auth") == expected
-
-
-def test_a_missing_codex_path_fails_without_a_command(h: Harness) -> None:
-    report = h.go(settings=Config(claude_path=CLAUDE))
-    assert result_of(report, "codex_auth") == (CheckLevel.FAIL, "not_configured")
-    assert not any(argv[0] == str(CODEX) for argv in h.commands)
 
 
 # github_app
@@ -508,7 +464,7 @@ def test_github_app_levels(
 def test_the_token_stays_out_of_the_report_records_and_notifications(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     report = h.go()
     assert TOKEN not in str(report)
     assert TOKEN not in str(store.list_doctor_checks(conn))
@@ -535,7 +491,6 @@ def ntfy_settings(rota_home: Path) -> Config:
     config_file.chmod(0o600)
     return Config(
         claude_path=CLAUDE,
-        codex_path=CODEX,
         retention_days=30,
         notify_method="ntfy",
         notify_topic="abcdefghijklmnopqrstuvwxyz012345",
@@ -548,13 +503,11 @@ def ntfy_settings(rota_home: Path) -> Config:
         pytest.param(
             {
                 "claude": (1, json.dumps({"loggedIn": False, **PRIVATE_CLAUDE})),
-                "codex": (1, "Logged out person@example.com"),
                 "token": (1, TOKEN),
                 "tailscale": (1, json.dumps({"Self": PRIVATE_SELF})),
             },
             {
                 "claude_auth": "exit=1",
-                "codex_auth": "exit=1",
                 "github_app": "exit=1",
                 "network": "exit=1",
             },
@@ -572,7 +525,6 @@ def ntfy_settings(rota_home: Path) -> Config:
                         }
                     ),
                 ),
-                "codex": (2, TOKEN),
                 "token": (3, TOKEN),
                 "tailscale": (
                     0,
@@ -581,7 +533,6 @@ def ntfy_settings(rota_home: Path) -> Config:
             },
             {
                 "claude_auth": "expires_soon",
-                "codex_auth": "exit=2",
                 "github_app": "exit=3",
                 "network": "not_running",
             },
@@ -590,13 +541,11 @@ def ntfy_settings(rota_home: Path) -> Config:
         pytest.param(
             {
                 "claude": (0, f"{TOKEN} person@example.com"),
-                "codex": (1, ""),
                 "token": (1, ""),
                 "tailscale": (0, f"{TOKEN} private-host"),
             },
             {
                 "claude_auth": "not_json",
-                "codex_auth": "exit=1",
                 "github_app": "exit=1",
                 "network": "not_json",
             },
@@ -605,13 +554,11 @@ def ntfy_settings(rota_home: Path) -> Config:
         pytest.param(
             {
                 "claude": OSError(PRIVATE_ERROR),
-                "codex": subprocess.TimeoutExpired("x", 30, output=TOKEN),
                 "token": OSError(PRIVATE_ERROR),
                 "tailscale": OSError(PRIVATE_ERROR),
             },
             {
                 "claude_auth": "OSError",
-                "codex_auth": "TimeoutExpired",
                 "github_app": "OSError",
                 "network": "OSError",
             },
@@ -643,7 +590,6 @@ def test_private_values_reach_no_report_record_pause_or_notification_body(
     assert stored_details == {**details, "disk": "free_gb=50", "agent_versions": None}
     assert bodies == [
         b"rota doctor_claude_auth",
-        b"rota doctor_codex_auth",
         b"rota doctor_github_app",
         b"rota doctor_network",
     ]
@@ -785,7 +731,7 @@ def assert_only_network_is_affected(
     assert report.paused == ()
     assert pauses(conn) == []
     assert report.killed == ("a",)
-    for item in ("claude_auth", "codex_auth", "github_app"):
+    for item in ("claude_auth", "claude_auth", "github_app"):
         assert result_of(report, item) == (CheckLevel.OK, None)
     assert result_of(report, "disk") == (CheckLevel.OK, "free_gb=50")
 
@@ -855,29 +801,6 @@ def test_tailscale_is_called_by_its_absolute_path() -> None:
 @pytest.mark.parametrize(
     ("first", "second", "alerted"),
     [
-        ((0, "Logged in"), (1, ""), True),  # ok -> fail
-        ((1, ""), (1, ""), False),  # fail -> fail
-        ((1, ""), (0, "Logged in"), False),  # fail -> ok
-        ((0, "Logged in"), (0, "Logged in"), False),  # ok -> ok
-    ],
-)
-def test_codex_alerts_follow_the_level_change(
-    h: Harness,
-    first: tuple[int, str],
-    second: tuple[int, str],
-    alerted: bool,
-) -> None:
-    h.results["codex"] = first
-    h.go()
-    h.sent.clear()
-    h.results["codex"] = second
-    h.go()
-    assert h.events() == (["doctor_codex_auth"] if alerted else [])
-
-
-@pytest.mark.parametrize(
-    ("first", "second", "alerted"),
-    [
         (5 * GB, 1 * GB, True),  # warn -> fail
         (50 * GB, 5 * GB, True),  # ok -> warn
         (5 * GB, 5 * GB, False),  # warn -> warn
@@ -899,11 +822,11 @@ def test_disk_alerts_follow_the_level_change(
 def test_a_first_failure_is_alerted_with_the_measured_arguments(
     h: Harness, rota_home: Path
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
     assert h.sent == [
         {
-            "event": "doctor_codex_auth",
+            "event": "doctor_claude_auth",
             "settings": SETTINGS,
             "rota_home": rota_home,
             "home": rota_home.parent,
@@ -924,15 +847,15 @@ def test_an_alert_that_did_not_go_out_is_detected_again(
     h: Harness, conn: sqlite3.Connection, outcome: notify.Outcome
 ) -> None:
     h.outcome = outcome
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     report = h.go()
-    assert result_of(report, "codex_auth") == (CheckLevel.FAIL, "exit=1")
-    assert stored(conn, "codex_auth") is CheckLevel.OK
+    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
+    assert stored(conn, "claude_auth") is CheckLevel.OK
     h.sent.clear()
     h.outcome = notify.Outcome.SENT
     h.go()
-    assert h.events() == ["doctor_codex_auth"]
-    assert stored(conn, "codex_auth") is CheckLevel.FAIL
+    assert h.events() == ["doctor_claude_auth"]
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
 
 
 def test_a_suppressed_escalation_keeps_the_previous_level(
@@ -964,9 +887,9 @@ def test_other_alert_outcomes_keep_the_new_level(
     h: Harness, conn: sqlite3.Connection, outcome: notify.Outcome
 ) -> None:
     h.outcome = outcome
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
-    assert stored(conn, "codex_auth") is CheckLevel.FAIL
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
     h.sent.clear()
     h.go()
     assert h.sent == []
@@ -976,9 +899,9 @@ def test_a_pause_does_not_depend_on_the_alert(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.outcome = notify.Outcome.FAILED
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
-    assert pauses(conn) == ["codex_auth"]
+    assert pauses(conn) == ["claude_auth"]
 
 
 # Pauses
@@ -988,7 +911,6 @@ def test_a_pause_does_not_depend_on_the_alert(
     ("result_key", "value", "reason"),
     [
         ("claude", (1, ""), "claude_auth"),
-        ("codex", (1, ""), "codex_auth"),
     ],
 )
 def test_an_auth_failure_pauses_and_recovery_clears_it(
@@ -1008,6 +930,19 @@ def test_an_auth_failure_pauses_and_recovery_clears_it(
     h.results[result_key] = healthy
     assert h.go().paused == ()
     assert pauses(conn) == []
+
+
+def test_a_leftover_codex_auth_pause_is_lifted(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    # codex_auth is no longer checked (ADR 0052); a pause left by an older
+    # rota would otherwise stop dispatch for good.
+    store.add_pause(conn, "codex_auth", since=NOW.isoformat(), note="exit=1")
+    report = h.go()
+    assert pauses(conn) == []
+    assert report.paused == ()
+    assert "codex_auth" not in {c.item for c in report.checks}
+    assert h.sent == []
 
 
 def test_a_disk_failure_pauses_and_a_warning_clears_it(
@@ -1037,16 +972,16 @@ def test_one_recovery_leaves_another_pause(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.results["claude"] = (1, "")
-    h.results["codex"] = (1, "")
-    assert h.go().paused == ("claude_auth", "codex_auth")
-    h.results["codex"] = (0, "ok")
-    assert h.go().paused == ("claude_auth",)
+    h.free = [GB]
+    assert h.go().paused == ("claude_auth", "disk")
+    h.results["claude"] = (0, CLAUDE_OK)
+    assert h.go().paused == ("disk",)
 
 
 def test_a_continuing_failure_keeps_the_original_pause_time(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
     h.go(now=NOW + timedelta(minutes=10))
     assert store.list_pauses(conn)[0].since == NOW.isoformat()
@@ -1060,21 +995,21 @@ def test_one_failing_item_does_not_stop_the_others_or_change_its_records(
     conn: sqlite3.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
     real = store.record_doctor_check
 
     def record(conn: sqlite3.Connection, **kwargs: object) -> CheckLevel | None:
-        if kwargs["item"] == "codex_auth":
+        if kwargs["item"] == "claude_auth":
             raise sqlite3.OperationalError("private")
         return real(conn, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(store, "record_doctor_check", record)
-    h.results["codex"] = (0, "ok")
+    h.results["claude"] = (0, CLAUDE_OK)
     report = h.go()
-    assert report.errors == ("codex_auth OperationalError",)
+    assert report.errors == ("claude_auth OperationalError",)
     assert result_of(report, "network") == (CheckLevel.OK, None)
-    assert pauses(conn) == ["codex_auth"]
+    assert pauses(conn) == ["claude_auth"]
     assert not conn.in_transaction
 
 
@@ -1103,9 +1038,9 @@ def test_a_failing_send_is_isolated(h: Harness, conn: sqlite3.Connection) -> Non
     def broken(event: str, **kwargs: object) -> notify.Outcome:
         raise RuntimeError("private")
 
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     report = h.go(send=broken)
-    assert report.errors == ("codex_auth RuntimeError",)
+    assert report.errors == ("claude_auth RuntimeError",)
     assert result_of(report, "network") == (CheckLevel.OK, None)
 
 
@@ -1309,7 +1244,6 @@ def test_a_real_send_delivers_every_kill_of_one_target(
     config_file.chmod(0o600)
     settings = Config(
         claude_path=CLAUDE,
-        codex_path=CODEX,
         notify_method="ntfy",
         notify_topic="abcdefghijklmnopqrstuvwxyz012345",
     )
@@ -1442,7 +1376,6 @@ def arrange_stuck(h: Harness, conn: sqlite3.Connection) -> None:
     [
         ("doctor_main_session", arrange_main_session),
         ("doctor_claude_auth", arrange_result("claude")),
-        ("doctor_codex_auth", arrange_result("codex")),
         ("doctor_github_app", arrange_result("token")),
         ("doctor_disk", arrange_disk),
         ("doctor_network", arrange_result("tailscale")),
@@ -1498,13 +1431,13 @@ def test_an_alert_that_raises_changes_no_record_or_pause(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.go()
-    before = row_of(conn, "codex_auth")
-    h.results["codex"] = (1, "")
+    before = row_of(conn, "claude_auth")
+    h.results["claude"] = (1, "")
     report = h.go(send=fail_with(RuntimeError("private")), now=LATER)
-    assert report.errors == ("codex_auth RuntimeError",)
+    assert report.errors == ("claude_auth RuntimeError",)
     # The judgment itself stands, so the item is in both checks and errors.
-    assert result_of(report, "codex_auth") == (CheckLevel.FAIL, "exit=1")
-    assert row_of(conn, "codex_auth") == before
+    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
+    assert row_of(conn, "claude_auth") == before
     assert pauses(conn) == []
     assert not conn.in_transaction
 
@@ -1526,27 +1459,27 @@ def test_an_alert_that_raised_is_sent_on_the_next_pass(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.go()
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go(send=fail_with(RuntimeError("private")), now=LATER)
     h.go(now=LATER)
-    assert h.events() == ["doctor_codex_auth"]
-    assert stored(conn, "codex_auth") is CheckLevel.FAIL
-    assert pauses(conn) == ["codex_auth"]
+    assert h.events() == ["doctor_claude_auth"]
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
+    assert pauses(conn) == ["claude_auth"]
 
 
 def test_a_failed_pause_write_leaves_the_record_as_it_was(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.go()
-    before = row_of(conn, "codex_auth")
-    h.results["codex"] = (1, "")
+    before = row_of(conn, "claude_auth")
+    h.results["claude"] = (1, "")
     with monkeypatch.context() as patch:
         patch.setattr(
             store, "add_pause", fail_with(sqlite3.OperationalError("private"))
         )
         report = h.go(now=LATER)
-    assert report.errors == ("codex_auth OperationalError",)
-    assert row_of(conn, "codex_auth") == before
+    assert report.errors == ("claude_auth OperationalError",)
+    assert row_of(conn, "claude_auth") == before
     assert pauses(conn) == []
     assert not conn.in_transaction
     assert result_of(report, "network") == (CheckLevel.OK, None)
@@ -1555,23 +1488,23 @@ def test_a_failed_pause_write_leaves_the_record_as_it_was(
 def test_a_failed_pause_removal_leaves_the_failure_recorded(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go()
-    before = row_of(conn, "codex_auth")
-    h.results["codex"] = (0, "ok")
+    before = row_of(conn, "claude_auth")
+    h.results["claude"] = (0, CLAUDE_OK)
     real = store.remove_pause
 
     def remove(conn: sqlite3.Connection, reason: str) -> bool:
-        if reason == "codex_auth":
+        if reason == "claude_auth":
             raise sqlite3.OperationalError("private")
         return real(conn, reason)
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "remove_pause", remove)
         report = h.go(now=LATER)
-    assert report.errors == ("codex_auth OperationalError",)
-    assert row_of(conn, "codex_auth") == before
-    assert pauses(conn) == ["codex_auth"]
+    assert report.errors == ("claude_auth OperationalError",)
+    assert row_of(conn, "claude_auth") == before
+    assert pauses(conn) == ["claude_auth"]
     assert not conn.in_transaction
 
 
@@ -1579,22 +1512,22 @@ def test_a_failed_record_write_adds_no_pause(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.go()
-    before = row_of(conn, "codex_auth")
+    before = row_of(conn, "claude_auth")
     real = store.record_doctor_check
 
     def record(conn: sqlite3.Connection, **kwargs: object) -> CheckLevel | None:
-        if kwargs["item"] == "codex_auth":
+        if kwargs["item"] == "claude_auth":
             raise sqlite3.OperationalError("private")
         return real(conn, **kwargs)  # type: ignore[arg-type]
 
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     with monkeypatch.context() as patch:
         patch.setattr(store, "record_doctor_check", record)
         report = h.go(now=LATER)
-    assert report.errors == ("codex_auth OperationalError",)
+    assert report.errors == ("claude_auth OperationalError",)
     # The judgment itself stands, so the item is in both checks and errors.
-    assert result_of(report, "codex_auth") == (CheckLevel.FAIL, "exit=1")
-    assert row_of(conn, "codex_auth") == before
+    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
+    assert row_of(conn, "claude_auth") == before
     assert pauses(conn) == []
     assert not conn.in_transaction
 
@@ -1603,15 +1536,15 @@ def test_a_failed_write_after_a_suppressed_alert_changes_nothing(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.go()
-    before = row_of(conn, "codex_auth")
-    h.results["codex"] = (1, "")
+    before = row_of(conn, "claude_auth")
+    h.results["claude"] = (1, "")
     h.outcome = notify.Outcome.SUPPRESSED
     with monkeypatch.context() as patch:
         patch.setattr(
             store, "add_pause", fail_with(sqlite3.OperationalError("private"))
         )
         h.go(now=LATER)
-    assert row_of(conn, "codex_auth") == before
+    assert row_of(conn, "claude_auth") == before
     assert pauses(conn) == []
 
 
@@ -1619,7 +1552,7 @@ def test_a_pass_after_a_failed_write_finishes_the_job(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h.go()
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     with monkeypatch.context() as patch:
         patch.setattr(
             store, "add_pause", fail_with(sqlite3.OperationalError("private"))
@@ -1627,8 +1560,8 @@ def test_a_pass_after_a_failed_write_finishes_the_job(
         h.go(now=LATER)
     report = h.go(now=LATER)
     assert report.errors == ()
-    assert stored(conn, "codex_auth") is CheckLevel.FAIL
-    assert pauses(conn) == ["codex_auth"]
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
+    assert pauses(conn) == ["claude_auth"]
 
 
 def test_the_configured_tailscale_path_replaces_the_constant(h: Harness) -> None:
@@ -1643,7 +1576,6 @@ def test_the_configured_tailscale_path_replaces_the_constant(h: Harness) -> None
 
     settings = Config(
         claude_path=CLAUDE,
-        codex_path=CODEX,
         retention_days=30,
         tailscale_path=Path(custom),
     )
@@ -1694,21 +1626,21 @@ def test_a_repeated_failure_is_suppressed_and_alerted_after_the_window(
     bodies: list[bytes] = []
     send = real_sender(bodies)
     settings = ntfy_settings(rota_home)
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     h.go(settings=settings, send=send)
-    h.results["codex"] = (0, "ok")
+    h.results["claude"] = (0, CLAUDE_OK)
     h.go(settings=settings, send=send, now=NOW + timedelta(minutes=10))
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     report = h.go(settings=settings, send=send, now=NOW + timedelta(minutes=20))
 
-    assert bodies == [b"rota doctor_codex_auth"]
-    assert result_of(report, "codex_auth") == (CheckLevel.FAIL, "exit=1")
-    assert stored(conn, "codex_auth") is CheckLevel.OK
-    assert pauses(conn) == ["codex_auth"]
+    assert bodies == [b"rota doctor_claude_auth"]
+    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
+    assert stored(conn, "claude_auth") is CheckLevel.OK
+    assert pauses(conn) == ["claude_auth"]
 
     h.go(settings=settings, send=send, now=NOW + timedelta(minutes=30))
-    assert bodies == [b"rota doctor_codex_auth", b"rota doctor_codex_auth"]
-    assert stored(conn, "codex_auth") is CheckLevel.FAIL
+    assert bodies == [b"rota doctor_claude_auth", b"rota doctor_claude_auth"]
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
 
 
 def test_a_stuck_task_alert_passes_no_level(
@@ -1873,7 +1805,6 @@ def test_a_track_sync_error_is_isolated(
     assert report.errors == ("alpha/track_sync RuntimeError",)
     assert [c.item for c in report.checks] == [
         "claude_auth",
-        "codex_auth",
         "github_app",
         "disk",
         "network",
@@ -1903,16 +1834,13 @@ def test_agent_versions_checks_the_configured_claude(
     report = h.go()
     assert result_of(report, "agent_versions") == (CheckLevel.OK, None)
     assert h.current_calls == [{"rota_home": rota_home, "claude_path": CLAUDE}]
-    assert h.codex_calls == [{"rota_home": rota_home, "codex_path": CODEX}]
 
 
 def test_the_default_check_is_the_selfcheck_function() -> None:
     default = inspect.signature(run_doctor).parameters["check_current"].default
 
     assert default is selfcheck.check_current_claude
-    parameter = inspect.signature(run_doctor).parameters["check_current_codex"]
-    assert parameter.default is selfcheck_codex.check_current_codex
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert "check_current_codex" not in inspect.signature(run_doctor).parameters
 
 
 @pytest.mark.parametrize(
@@ -1961,91 +1889,17 @@ def test_a_continuing_mismatch_notifies_once(
 def test_no_claude_path_fails_without_calling_the_check(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
-    settings = Config(codex_path=CODEX, retention_days=30)
+    settings = Config(retention_days=30)
     report = h.go(settings=settings)
     assert result_of(report, "agent_versions") == (
         CheckLevel.FAIL,
         "claude=error:not_configured",
     )
     assert h.current_calls == []
-    assert h.codex_calls == [{"rota_home": h.rota_home, "codex_path": CODEX}]
     assert "agent_unverified" in pauses(conn)
 
 
-# agent_versions for Codex (m-selfcheck-codex-cli)
-
-
-@pytest.mark.parametrize(
-    ("current", "detail"),
-    [
-        (CurrentCheck("no_record", None, None), "codex=no_record"),
-        (CurrentCheck("mismatch", "path", "0.160.0"), "codex=mismatch:path"),
-        (CurrentCheck("error", "io", None), "codex=error:io"),
-    ],
-)
-def test_an_unverified_codex_fails_and_pauses_dispatch(
-    h: Harness, conn: sqlite3.Connection, current: CurrentCheck, detail: str
-) -> None:
-    h.codex_current = current
-    report = h.go()
-    assert result_of(report, "agent_versions") == (CheckLevel.FAIL, detail)
-    assert report.paused == ("agent_unverified",)
-    assert [p.note for p in store.list_pauses(conn)] == [detail]
-    assert h.events() == ["doctor_agent_versions"]
-
-
-def test_both_agents_are_named_in_order(h: Harness, conn: sqlite3.Connection) -> None:
-    h.current = CurrentCheck("no_record", None, None)
-    h.codex_current = CurrentCheck("mismatch", "path", "0.160.0")
-    report = h.go()
-    detail = "claude=no_record,codex=mismatch:path"
-    assert result_of(report, "agent_versions") == (CheckLevel.FAIL, detail)
-    assert [p.note for p in store.list_pauses(conn)] == [detail]
-
-
-def test_no_codex_path_fails_without_calling_the_codex_check(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    settings = Config(claude_path=CLAUDE, retention_days=30)
-    report = h.go(settings=settings)
-    assert result_of(report, "agent_versions") == (
-        CheckLevel.FAIL,
-        "codex=error:not_configured",
-    )
-    assert h.codex_calls == []
-    assert len(h.current_calls) == 1
-
-
-def test_a_verified_codex_and_claude_lift_the_pause(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.codex_current = CurrentCheck("no_record", None, None)
-    h.go()
-    assert pauses(conn) == ["agent_unverified"]
-    h.codex_current = CurrentCheck("ok", None, "0.160.0")
-    assert h.go().paused == ()
-    assert pauses(conn) == []
-
-
-def test_an_exception_in_the_codex_check_is_isolated(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.codex_current = RuntimeError("boom")
-    report = h.go()
-    assert report.errors == ("agent_versions RuntimeError",)
-    assert [c.item for c in report.checks][-1] == "network"
-
-
-def test_an_exception_in_the_codex_check_keeps_the_pause(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.codex_current = CurrentCheck("no_record", None, None)
-    h.go()
-    before = store.list_pauses(conn)
-    assert pauses(conn) == ["agent_unverified"]
-    h.codex_current = RuntimeError("boom")
-    assert h.go().errors == ("agent_versions RuntimeError",)
-    assert store.list_pauses(conn) == before
+# agent_versions pause reason
 
 
 def test_the_pause_reason_is_not_the_item_name(
@@ -2134,9 +1988,9 @@ def test_a_behind_agent_warns_once_without_pausing(
 def test_an_ok_detail_is_kept_without_notifying(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
-    check = LatestCheck((CheckLevel.OK, "codex=unknown"))
+    check = LatestCheck((CheckLevel.OK, "claude=unknown"))
     report = h.go(hub=HUB, check_latest=check)
-    assert result_of(report, "agent_latest") == (CheckLevel.OK, "codex=unknown")
+    assert result_of(report, "agent_latest") == (CheckLevel.OK, "claude=unknown")
     assert h.events() == []
 
 
@@ -2189,37 +2043,37 @@ def test_a_failing_task_list_is_an_error_and_keeps_the_checks(
 def test_a_failing_pause_list_is_an_error_and_keeps_the_checks(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h.results["codex"] = (1, "")
+    h.results["claude"] = (1, "")
     add_running(conn, "a", started=NOW - LIMIT * 2)
     monkeypatch.setattr(
         store, "list_pauses", fail_with(sqlite3.OperationalError("private"))
     )
     report = h.go()
     assert report.errors == ("paused OperationalError",)
-    assert result_of(report, "codex_auth")[0] is CheckLevel.FAIL
+    assert result_of(report, "claude_auth")[0] is CheckLevel.FAIL
     assert report.killed == ("a",)
     assert report.paused == ()
     assert "private" not in str(report)
     monkeypatch.undo()
-    assert pauses(conn) == ["codex_auth"]
+    assert pauses(conn) == ["claude_auth"]
 
 
 def test_list_errors_follow_the_item_errors_in_order(
     h: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h.results["codex"] = RuntimeError("private")
+    h.results["claude"] = RuntimeError("private")
     monkeypatch.setattr(store, "list_tasks", fail_with(ValueError("private")))
     monkeypatch.setattr(store, "list_pauses", fail_with(TypeError("private")))
     report = h.go()
     assert report.errors == (
-        "codex_auth RuntimeError",
+        "claude_auth RuntimeError",
         "stuck_task ValueError",
         "paused TypeError",
     )
     assert "private" not in str(report)
 
 
-# A Codex main without Claude (technical design 5.6, m-claude-retire)
+# The main pane
 
 
 def test_a_claude_main_pane_is_checked_with_the_claude_path(
