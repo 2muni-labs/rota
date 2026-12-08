@@ -40,43 +40,6 @@ warn = [
   "ADR 0032: the system/init event of -p --output-format stream-json --verbose names the model each tier alias resolves to",
 ]
 
-[codex]
-version = "0.160.0"
-# npm registry: GET <url> returns HTTP 200 and JSON whose "version" is the latest.
-latest_url = "https://registry.npmjs.org/@openai/codex/latest"
-# FL-M4 (2026-11-16): the release checksums are unsigned (SHA256SUMS, GitHub asset
-# digest; no sigstore bundle or attestation for macOS), so the publisher signature is
-# the macOS code signature of every Mach-O file in the package.
-codesign_team = "2DC432GLL2"
-# ADR 0028: the allowlist proxy passes CONNECT only to these hosts on 443, exact match
-# after lowercasing and stripping a trailing dot. Add a host only after a denied
-# CONNECT to it is observed in a run log.
-proxy_hosts = ["chatgpt.com", "ab.chatgpt.com"]
-# ADR 0032: the model in use is the one selfcheck picked from the candidate's
-# `codex debug models` and the user applied, recorded in ~/.rota/agents.json. This
-# default stands in only for a record without a model (before v0.26.0, bootstrap).
-default_model = "gpt-6.1-sol"
-blocking = [
-  { id = "FL-M4", what = "every Mach-O file in the installed package passes codesign --verify --strict for codesign_team; the lock checksum equals the release's codex-package_SHA256SUMS line" },
-  { id = "S-M2", what = "with the built-in sandbox off, the rota profile around codex denies reads outside the worktree" },
-  { id = "S-M2b", what = "codex follows the six proxy variables and works behind the allowlist proxy with only localhost:<port> open and the ADR 0028 allowances; other hosts fail" },
-  { id = "isolation", what = "--disable hooks --disable plugins leave no hooks or MCP servers" },
-]
-warn = [
-  "codex-review-measure: exec exit codes, -o behaviour, --output-schema strictness",
-  "ADR 0032: codex debug models prints {\"models\": [...]} with slug, visibility, supported_in_api, priority, supported_reasoning_levels",
-  "usage limit message and rate_limits in the rollout (BLOCKED_QUOTA)",
-  "P5-M5: read-only explore answer format, exit code, -o, usage per question",
-  "W-M1: rollout session_meta, token_count and rate_limits format",
-  "FL-M2: mise install does not switch or lock; mise lock --global prunes the old entry; a wrong checksum makes mise install exit 1",
-  "FL-M5: with MISE_CONFIG_DIR and the MISE_*_DIR variables on ~/.rota/agent-mise (FL-M7: never a dir named mise or .mise under ~/.rota), mise config ls lists only the rota config",
-]
-
-# tmux and macOS have no latest_url and selfcheck does not install them: rota versions
-# compares the installed version (tmux -V, sw_vers -productVersion) with the baseline,
-# and a mismatch is a warning. Their blocking items must be measured again, by hand
-# until selfcheck automates them, before the baseline moves.
-
 [tmux]
 version = "3.8"
 blocking = [
@@ -97,5 +60,5 @@ blocking = [
   { id = "S-M2b", what = "outbound (remote ip \"localhost:<port>\") limits the address to loopback" },
 ]
 warn = [
-  "P4-5: launchd agents start after reboot and auto login; keychain access for claude, codex and the App token",
+  "P4-5: launchd agents start after reboot and auto login; keychain access for claude and the App token",
 ]
