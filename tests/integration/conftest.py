@@ -396,7 +396,7 @@ class Sandbox:
         depends_on: Iterable[str] = (),
         modify: str = "src/**",
         title: str = "Add the fake change",
-        lane: str = "B",
+        lane: str = "C",
     ) -> Path:
         if lane == "B":
             effort = {"L2": "medium", "L3": "high"}[grade]

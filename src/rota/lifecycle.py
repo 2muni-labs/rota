@@ -9,6 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 from rota import (
     gate,
@@ -33,6 +34,8 @@ from rota.models import (
     Verdict,
 )
 from rota.scheduler import Decision
+
+CLAUDE_MODELS: Final = ("haiku", "sonnet", "opus")
 
 
 class LifecycleError(Exception):
@@ -145,6 +148,10 @@ def prepare_task(
 ) -> Task:
     """Validate a spec, create the task's worktree and register it as prepared."""
     text, spec = _read_spec(spec_path)
+    if spec.lane is models.Lane.B:
+        raise LifecycleError(f"Lane B is not supported (ADR 0052): {spec.id}")
+    if spec.model not in CLAUDE_MODELS:
+        raise LifecycleError(f"Only Claude models are supported (ADR 0052): {spec.id}")
     if spec.target != target.name:
         raise LifecycleError(f"Task target must be {target.name}: {spec.id}")
     try:
