@@ -19,7 +19,6 @@ from rota import store, upgrade
 from rota.models import Grade, Lane, Task, TaskState
 from rota.terminal import PaneRecord, record_path, save_record
 from rota.upgrade import (
-    IDLE_NOTES,
     OPEN_TIMEOUT_SEC,
     PS,
     RESUME_CONFIRM,
@@ -1304,131 +1303,7 @@ def test_resume_only_releases_the_lock(world: World, runner: SessionRunner) -> N
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-# Codex main (m-resume-codex)
-
-
-def codex_env(world: World, runner: SessionRunner, *targets: str) -> UpgradeEnv:
-    return replace(session_env(world, runner, *targets), main_agent="codex")
-
-
-def codex_due(world: World, runner: SessionRunner, target: str = "sample") -> bool:
-    return resume_due(
-        world.conn,
-        codex_env(world, runner, target),
-        target,
-        installed_at=None,
-        rules_at=None,
-        now=NOW,
-    )
-
-
-def make_codex_bundle_due(
-    world: World, runner: SessionRunner, target: str, pane: str, *, idle: timedelta
-) -> Session:
-    item = make_bundle_due(world, runner, target, pane)
-    world.conn.execute("DELETE FROM events WHERE kind = 'wait_start'")
-    wait(world.conn, target, note="idle_stop", at=NOW - idle)
-    return item
-
-
-def test_the_idle_notes_match_the_design() -> None:
-    assert IDLE_NOTES == {"claude": "idle_prompt", "codex": "idle_stop"}
-
-
-def test_the_upgrade_env_defaults_to_a_claude_main(world: World) -> None:
-    assert world.env().main_agent == "claude"
-
-
-def test_a_codex_main_resumes_one_minute_after_an_idle_stop(
-    world: World, runner: SessionRunner
-) -> None:
-    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=1))
-    assert codex_due(world, runner) is True
-
-
-def test_a_codex_main_waits_the_whole_minute(
-    world: World, runner: SessionRunner
-) -> None:
-    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(seconds=59))
-    assert codex_due(world, runner) is False
-
-
-def test_a_codex_main_does_not_resume_on_an_idle_prompt(
-    world: World, runner: SessionRunner
-) -> None:
-    make_bundle_due(world, runner, "sample", "%3")
-    assert codex_due(world, runner) is False
-
-
-def test_a_claude_main_does_not_resume_on_an_idle_stop(
-    world: World, runner: SessionRunner
-) -> None:
-    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=5))
-    assert fresh(world, runner) is False
-
-
-def test_a_codex_wait_that_ended_is_not_due(
-    world: World, runner: SessionRunner
-) -> None:
-    make_codex_bundle_due(world, runner, "sample", "%3", idle=timedelta(minutes=5))
-    wait(
-        world.conn,
-        "sample",
-        kind="wait_end",
-        note="user_prompt_submit",
-        at=NOW - timedelta(minutes=4),
-    )
-    assert codex_due(world, runner) is False
-
-
-def test_an_unknown_main_agent_never_resumes(
-    world: World, runner: SessionRunner
-) -> None:
-    make_bundle_due(world, runner, "sample", "%3")
-    env = replace(session_env(world, runner, "sample"), main_agent="other")
-    assert (
-        resume_due(world.conn, env, "sample", installed_at=None, rules_at=None, now=NOW)
-        is False
-    )
-
-
-def test_resume_sessions_opens_a_due_codex_main(
-    world: World, runner: SessionRunner
-) -> None:
-    make_codex_bundle_due(world, runner, "alpha", "%3", idle=timedelta(minutes=2))
-    env = codex_env(world, runner, "alpha")
-    assert resume_sessions(world.conn, env, installed_at=None) == (("alpha",), ())
-    assert runner.opens() == [[str(ROTA), "open", "alpha", "--resume", "--no-attach"]]
-
-
-def test_a_session_start_during_the_open_confirms_the_resume(
-    world: World, runner: SessionRunner
-) -> None:
-    """Codex rota open returns after session_start, so it lands before the spawn."""
-    make_codex_bundle_due(world, runner, "alpha", "%3", idle=timedelta(minutes=2))
-    inner_open = runner.sessions["alpha"]
-    original = runner.__call__
-
-    def opening(
-        args: Sequence[str], *, timeout: float, input: str | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        if list(args)[1:2] == ["open"]:
-            store.record_main_event(
-                world.conn,
-                kind="session_start",
-                target="alpha",
-                actor="hook",
-                at=NOW.isoformat(),
-            )
-        return original(args, timeout=timeout, input=input)
-
-    assert inner_open.open_code == 0
-    env = replace(codex_env(world, runner, "alpha"), run=opening)
-    assert resume_sessions(world.conn, env, installed_at=None) == (("alpha",), ())
-    later = replace(env, now=lambda: NOW + timedelta(minutes=30))
-    assert check_stuck(world.conn, later) == ()
-    assert main_events(world.conn, "resume_stuck") == []
-    assert world.notes == []
+# Resume confirmation by session_start (m-resume-codex)
 
 
 def test_a_session_start_older_than_the_spawn_note_does_not_confirm(

@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 import urllib.request
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1498,175 +1498,20 @@ def test_a_failed_session_start_record_is_logged_and_the_summary_still_comes(
     assert log == f"{NOW.isoformat()} session-start event OperationalError\n"
 
 
-# pre-bash agent and pre-patch routing (m-guard-codex)
+# pre-bash routing (ADR 0052: no --agent)
 
 
-@pytest.mark.parametrize("agent", [None, "claude", "codex", "other"])
-def test_run_hook_passes_the_agent_to_the_bash_guard(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    agent: str | None,
+def test_run_hook_passes_only_stdin_and_environ_to_the_bash_guard(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list[tuple[str, object]] = []
+    calls: list[tuple[str, dict[str, object]]] = []
 
     def fake(stdin_text: str, environ: object, **kwargs: object) -> str:
-        calls.append((stdin_text, kwargs.get("agent")))
+        calls.append((stdin_text, kwargs))
         return "OUT"
 
     monkeypatch.setattr(guard, "handle", fake)
     monkeypatch.setattr("sys.stdin", io.StringIO("IN"))
-    assert hooks.run_hook("pre-bash", agent=agent) == 0
-    assert calls == [("IN", agent)]
+    assert hooks.run_hook("pre-bash") == 0
+    assert calls == [("IN", {})]
     assert capsys.readouterr().out == "OUT\n"
-
-
-@pytest.mark.parametrize("agent", [None, "codex"])
-def test_run_hook_routes_pre_patch_to_the_patch_guard(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    agent: str | None,
-) -> None:
-    calls: list[tuple[str, dict[str, str]]] = []
-
-    def fake(stdin_text: str, environ: Mapping[str, str]) -> str:
-        calls.append((stdin_text, dict(environ)))
-        return "PATCH"
-
-    def bash(*args: object, **kwargs: object) -> str:
-        raise AssertionError("pre-patch must not run the Bash guard")
-
-    monkeypatch.setattr(guard, "handle_patch", fake)
-    monkeypatch.setattr(guard, "handle", bash)
-    monkeypatch.setattr("sys.stdin", io.StringIO("IN"))
-    assert hooks.run_hook("pre-patch", agent=agent) == 0
-    assert calls == [("IN", dict(os.environ))]
-    assert capsys.readouterr().out == "PATCH\n"
-
-
-# Codex Stop: notices and the idle wait (technical design 5.6, m-notice-bg)
-
-
-def queue(conn: sqlite3.Connection, text: str, target: str = "rota") -> int:
-    return store.insert_notice(
-        conn, target=target, text=text, created_at="2026-12-07T00:00:00+00:00"
-    )
-
-
-def test_codex_stop_without_notices_starts_an_idle_wait(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    assert (
-        hooks.handle_codex_stop(hook_input(stop_hook_active=False), environ, now=NOW)
-        == ""
-    )
-    assert wait_rows(conn) == [start_row("idle_stop")]
-    assert marker(rota_home).is_file()
-
-
-def test_codex_stop_delivers_queued_notices_and_keeps_the_turn(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    queue(conn, "[rota-notice] bg 1 run m-x 종료, 출력: /a/1.out")
-    queue(conn, "[rota-notice] bg 2 wait m-y 종료, 출력: /a/2.out")
-    queue(conn, "[rota-notice] other target", target="other")
-    text = hooks.handle_codex_stop(hook_input(stop_hook_active=False), environ, now=NOW)
-    assert "\n" not in text
-    assert json.loads(text) == {
-        "decision": "block",
-        "reason": (
-            "[rota-notice] bg 1 run m-x 종료, 출력: /a/1.out\n"
-            "[rota-notice] bg 2 wait m-y 종료, 출력: /a/2.out"
-        ),
-    }
-    assert "종료" in text
-    assert store.pending_notices(conn, target="rota") == ()
-    assert len(store.pending_notices(conn, target="other")) == 1
-    assert wait_rows(conn) == []
-    assert not marker(rota_home).exists()
-    # The next Stop has nothing left to deliver and starts the idle wait.
-    assert (
-        hooks.handle_codex_stop(hook_input(stop_hook_active=True), environ, now=NOW)
-        == ""
-    )
-    assert wait_rows(conn) == [start_row("idle_stop")]
-
-
-def test_codex_stop_ends_an_open_wait_first(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    hooks.handle_permission_request(hook_input(), environ, now=NOW)
-    later = NOW + timedelta(seconds=5)
-    hooks.handle_codex_stop(hook_input(stop_hook_active=False), environ, now=later)
-    assert wait_rows(conn) == [
-        start_row("permission_request"),
-        end_row("stop", later),
-        start_row("idle_stop", later),
-    ]
-
-
-def test_an_active_stop_hook_does_not_deliver(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    queue(conn, "[rota-notice] bg 1 run m-x 종료, 출력: /a/1.out")
-    assert (
-        hooks.handle_codex_stop(hook_input(stop_hook_active=True), environ, now=NOW)
-        == ""
-    )
-    assert len(store.pending_notices(conn, target="rota")) == 1
-    assert wait_rows(conn) == [start_row("idle_stop")]
-
-
-def test_codex_stop_without_a_target_does_nothing(
-    rota_home: Path, environ: dict[str, str], conn: sqlite3.Connection
-) -> None:
-    queue(conn, "[rota-notice] x")
-    environ = {k: v for k, v in environ.items() if k != "ROTA_TARGET"}
-    assert hooks.handle_codex_stop(hook_input(), environ, now=NOW) == ""
-    assert len(store.pending_notices(conn, target="rota")) == 1
-    assert wait_rows(conn) == []
-
-
-def test_codex_stop_fails_open_and_logs(
-    rota_home: Path, environ: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def broken(*args: object, **kwargs: object) -> object:
-        raise RuntimeError("db is gone")
-
-    monkeypatch.setattr(store, "claim_notices", broken)
-    store.connect(state_db_path(rota_home)).close()
-    assert hooks.handle_codex_stop(hook_input(), environ, now=NOW) == ""
-    assert "stop" in (rota_home / "hooks.log").read_text()
-
-
-@pytest.mark.parametrize("agent", [None, "claude"])
-def test_run_hook_keeps_the_claude_stop(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    agent: str | None,
-) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(
-        hooks, "handle_wait_end", lambda *a, **k: calls.append("end") or ""
-    )
-    monkeypatch.setattr(
-        hooks, "handle_codex_stop", lambda *a, **k: calls.append("codex") or ""
-    )
-    monkeypatch.setattr("sys.stdin", io.StringIO(hook_input()))
-    assert hooks.run_hook("stop", agent=agent) == 0
-    assert calls == ["end"]
-
-
-def test_run_hook_routes_the_codex_stop(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    calls: list[str] = []
-
-    def codex(stdin_text: str, environ: object, **kwargs: object) -> str:
-        calls.append(stdin_text)
-        return '{"decision": "block", "reason": "x"}'
-
-    monkeypatch.setattr(hooks, "handle_codex_stop", codex)
-    monkeypatch.setattr("sys.stdin", io.StringIO("IN"))
-    assert hooks.run_hook("stop", agent="codex") == 0
-    assert calls == ["IN"]
-    assert capsys.readouterr().out == '{"decision": "block", "reason": "x"}\n'

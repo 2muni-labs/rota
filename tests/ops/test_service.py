@@ -184,7 +184,6 @@ def test_the_labels_match_the_design() -> None:
         "rota.fulltest",
         "rota.upgrade",
         "rota.resume",
-        "rota.daily",
     )
 
 
@@ -198,7 +197,6 @@ def test_the_labels_match_the_design() -> None:
         ("rota.fulltest", ["fulltest", "--all"]),
         ("rota.upgrade", ["upgrade", "--auto"]),
         ("rota.resume", ["upgrade", "--resume-only"]),
-        ("rota.daily", ["daily"]),
     ],
 )
 def test_each_agent_runs_the_absolute_rota(label: str, arguments: list[str]) -> None:
@@ -482,7 +480,6 @@ def test_uninstall_keeps_a_plist_it_could_not_unload_and_continues(
             "rota.fulltest",
             "rota.upgrade",
             "rota.resume",
-            "rota.daily",
         ),
         failed=("rota.session bootout exit=5",),
     )
@@ -643,18 +640,3 @@ def test_run_command_uses_an_argument_list_and_a_time_limit(
     assert seen["text"] is True
     assert seen["check"] is False
     assert seen["timeout"] == 30
-
-
-# rota.daily (m-daily-launchd)
-
-
-def test_the_daily_agent_runs_at_eight_fifty_seven_and_not_at_load() -> None:
-    assert schedule_keys(plist("rota.daily")) == {
-        "StartCalendarInterval": {"Hour": 8, "Minute": 57}
-    }
-
-
-def test_the_daily_agent_has_no_session_target() -> None:
-    environment = plist("rota.daily", uv=UV)["EnvironmentVariables"]
-    assert "ROTA_TARGET" not in environment  # type: ignore[operator]
-    assert environment["ROTA_HUB"] == str(HUB)  # type: ignore[index]

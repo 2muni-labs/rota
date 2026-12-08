@@ -398,26 +398,7 @@ def test_resume_only_runs_only_the_resume(
     assert built.targets == ("other", "rota")
     assert built.hub == env.hub
     assert built.rota_home == env.rota_home
-    assert built.main_agent == "claude"
-
-
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_resume_only_passes_the_main_agent(
-    rota: Call,
-    env: Env,
-    captured: Captured,
-    resumed: Captured,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    agent: str,
-) -> None:
-    write_targets(env)
-    write_config(env, f'[main]\nagent = "{agent}"\n')
-    tools(tmp_path, monkeypatch, "rota", "tmux")
-    code, data = rota("upgrade", "--resume-only")
-    assert code == 0, data
-    built: UpgradeEnv = resumed.calls[0]["env"]
-    assert built.main_agent == agent
+    assert not hasattr(built, "main_agent")
 
 
 def test_resume_only_reads_the_auto_switch(

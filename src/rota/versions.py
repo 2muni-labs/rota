@@ -171,11 +171,10 @@ def build_report(
     tmux_path: Path | None,
     rota_version: str,
     run: Run = selfcheck.run_command,
-    skip_claude: bool = False,
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
     try:
-        claude_pins = None if skip_claude else selfcheck.load_pins(hub).claude
+        claude_pins = selfcheck.load_pins(hub).claude
         codex_pins = selfcheck_codex.load_codex_pins(hub)
         baselines = load_tool_baselines(hub)
     except selfcheck.SelfcheckError as exc:
@@ -197,21 +196,6 @@ def build_report(
     agents: dict[str, dict[str, object]] = {}
     for agent in AGENTS:
         agent_pins = pins[agent]
-        if agent_pins is None:
-            agents[agent] = {
-                "status": "skipped",
-                "reason": "not_configured",
-                **agent_report(
-                    agent,
-                    installed=None,
-                    baseline=None,
-                    blocking=(),
-                    warn=(),
-                    state=None,
-                    record=None,
-                ),
-            }
-            continue
         agents[agent] = agent_report(
             agent,
             installed=installed_version(agent, paths[agent], run=run),

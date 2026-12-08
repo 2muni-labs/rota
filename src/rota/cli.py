@@ -18,7 +18,6 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from rota import (
-    bg,
     config,
     credentials,
     doctor,
@@ -83,7 +82,6 @@ AGENT_PAUSE = "agent_unverified"
 _HOOK_NAMES = (
     "session-start",
     "pre-bash",
-    "pre-patch",
     "subagent-stop",
     "notification",
     "permission-request",
@@ -191,8 +189,7 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--merged", action="store_true")
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
-    commands.add_parser("bg").add_argument("argv", nargs=argparse.REMAINDER)
-    commands.add_parser("daily").add_argument("--report")
+    commands.add_parser("daily").add_argument("--report", required=True)
     commands.add_parser("next")
     commands.add_parser("notify").add_subparsers(
         dest="notify_command", required=True
@@ -208,7 +205,6 @@ def _parser() -> argparse.ArgumentParser:
     open_parser.add_argument("--resume", action="store_true")
     hook_parser = commands.add_parser("hook")
     hook_parser.add_argument("name", choices=_HOOK_NAMES)
-    hook_parser.add_argument("--agent")
     commands.add_parser("doctor")
     commands.add_parser("versions")
     selfcheck_parser = commands.add_parser("selfcheck")
@@ -333,14 +329,13 @@ def _check_agent(
     secrets: list[str],
 ) -> dict[str, selfcheck.CurrentCheck]:
     currents: dict[str, selfcheck.CurrentCheck] = {}
-    if not settings.skip_claude:
-        currents["claude"] = (
-            selfcheck.CurrentCheck("error", "not_configured", None)
-            if settings.claude_path is None
-            else selfcheck.check_current_claude(
-                rota_home=rota_home, claude_path=settings.claude_path
-            )
+    currents["claude"] = (
+        selfcheck.CurrentCheck("error", "not_configured", None)
+        if settings.claude_path is None
+        else selfcheck.check_current_claude(
+            rota_home=rota_home, claude_path=settings.claude_path
         )
+    )
     currents["codex"] = (
         selfcheck.CurrentCheck("error", "not_configured", None)
         if settings.codex_path is None
@@ -603,7 +598,6 @@ def _upgrade(
         now=now,
         targets=tuple(sorted(targets)),
         tmux=_find_executable("tmux"),
-        main_agent=settings.main_agent,
     )
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
         if args.resume_only:
@@ -620,44 +614,6 @@ def _upgrade(
     return upgrade.EXIT_CODES[report.outcome], {
         "ok": report.outcome != upgrade.UpgradeOutcome.FAILED,
         **asdict(report),
-    }
-
-
-def _bg(argv: list[str]) -> tuple[int, dict[str, object]]:
-    target = os.environ.get("ROTA_TARGET")
-    if not target:
-        return 64, {
-            "ok": False,
-            "error": "no_target",
-            "message": "ROTA_TARGET이 설정되지 않았습니다.",
-        }
-    if argv[:1] == ["--"]:
-        argv = argv[1:]
-    rota_home, _ = _environment("bg")
-    try:
-        bg_id, out_path = bg.launch(
-            argv, target=target, rota_home=rota_home, environ=os.environ
-        )
-    except bg.BgNotAllowedError as exc:
-        return 64, {"ok": False, "error": "bg_not_allowed", "message": str(exc)}
-    return 0, {"bg_id": bg_id, "out_path": str(out_path)}
-
-
-def _daily() -> tuple[int, dict[str, object]]:
-    rota_home, hub = _environment("daily", require_hub=True)
-    assert hub is not None
-    main_agent = config.load_config(rota_home).main_agent
-    targets = config.load_targets(hub / "targets.toml")
-    now = bg._now()
-    queued, existing = bg.queue_daily(
-        rota_home, targets=list(targets), main_agent=main_agent, now=now
-    )
-    return 0, {
-        "ok": True,
-        "date": bg.kst_date(now),
-        "main_agent": main_agent,
-        "queued": list(queued),
-        "existing": list(existing),
     }
 
 
@@ -1094,10 +1050,7 @@ def _execute(
                 codex_path=settings.codex_path,
                 tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
                 rota_version=importlib.metadata.version("rota"),
-                skip_claude=settings.skip_claude,
             )
-        except config.MainAgentInvalidError:
-            raise
         except (config.ConfigError, versions.VersionsError) as exc:
             return 64, {"ok": False, "error": "config", "message": str(exc)}
     if args.command == "events":
@@ -1119,12 +1072,8 @@ def _execute(
         return _upgrade(args, secrets)
     if args.command == "handoff":
         return _handoff_done()
-    if args.command == "bg":
-        return _bg(args.argv)
     if args.command == "daily":
-        if args.report is not None:
-            return _daily_report(args.report, secrets)
-        return _daily()
+        return _daily_report(args.report, secrets)
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
     if args.command == "sandbox":
@@ -1207,11 +1156,9 @@ def _execute(
         settings = config.load_config(rota_home)
         if settings.notify_topic:
             secrets.append(settings.notify_topic)
-        codex_main = settings.main_agent == "codex"
-        main_path = settings.codex_path if codex_main else settings.claude_path
+        main_path = settings.claude_path
         if main_path is None:
-            agent_name = "Codex" if codex_main else "Claude Code"
-            raise config.ConfigError(f"{agent_name} path is not configured")
+            raise config.ConfigError("Claude Code path is not configured")
         check = launcher.hub_check(hub)
         if args.resume and check.head_matches is not True:
             return 64, {
@@ -1246,7 +1193,6 @@ def _execute(
             dirty = gitops.has_uncommitted_changes(target.path)
         except gitops.GitError:
             dirty = True
-        after_id = None
         with closing(store.connect(db_path)) as conn:
             currents = _check_agent(
                 conn,
@@ -1259,31 +1205,16 @@ def _execute(
             selfcheck_warnings = launcher.selfcheck_warnings(
                 currents, _ready_candidate(rota_home)
             )
-            default_rota_home = config.rota_home({})
-            codex_home = rota_home / launcher.CODEX_HOME_NAME
-            if codex_main:
-                plan = launcher.build_codex_plan(
-                    target=target,
-                    hub=hub,
-                    rota_home=rota_home,
-                    default_rota_home=default_rota_home,
-                    codex=main_path,
-                    codex_home=codex_home,
-                    selfcheck_warnings=selfcheck_warnings,
-                    dirty=dirty,
-                    prompt=prompt,
-                )
-            else:
-                plan = launcher.build_plan(
-                    target=target,
-                    hub=hub,
-                    rota_home=rota_home,
-                    default_rota_home=default_rota_home,
-                    claude=main_path,
-                    selfcheck_warnings=selfcheck_warnings,
-                    dirty=dirty,
-                    prompt=prompt,
-                )
+            plan = launcher.build_plan(
+                target=target,
+                hub=hub,
+                rota_home=rota_home,
+                default_rota_home=config.rota_home({}),
+                claude=main_path,
+                selfcheck_warnings=selfcheck_warnings,
+                dirty=dirty,
+                prompt=prompt,
+            )
             warnings = [
                 *plan.warnings,
                 *launcher.hub_warnings(check, importlib.metadata.version("rota")),
@@ -1301,18 +1232,7 @@ def _execute(
                                 "error": "busy",
                                 "tasks": [task.id for task in active],
                             }
-                    if codex_main:
-                        model, _ = selfcheck_codex.recorded_model(hub, rota_home)
-                        launcher.write_codex_home(
-                            codex_home=codex_home,
-                            user_codex_dir=home / ".codex",
-                            hub=hub,
-                            target=target,
-                            model=model,
-                        )
-                        after_id = store.max_event_id(conn)
-                    else:
-                        launcher.write_session_settings(hub, paths.root)
+                    launcher.write_session_settings(hub, paths.root)
                     if opened:
                         main_pane = terminal.open_session(
                             cwd=plan.cwd, env=plan.env, command=plan.argv
@@ -1321,21 +1241,6 @@ def _execute(
                         terminal.respawn_main(
                             cwd=plan.cwd, env=plan.env, command=plan.argv
                         )
-        missing_main_hooks = False
-        if after_id is not None:
-            missing_main_hooks = not launcher.wait_for_session_start(
-                db_path, target=target.name, after_id=after_id
-            )
-            with closing(store.connect(db_path)) as conn:
-                if missing_main_hooks:
-                    store.add_pause(
-                        conn,
-                        launcher.main_hooks_pause(target.name),
-                        since=datetime.now(UTC).isoformat(),
-                        note=target.name,
-                    )
-                else:
-                    store.remove_pause(conn, launcher.main_hooks_pause(target.name))
         if opened:
             watch_pane = terminal.terminal_split(
                 ["rota", "watch", "--panels"], target=main_pane, percent=40
@@ -1354,8 +1259,6 @@ def _execute(
             status = terminal.main_pane_status(main_path)
             if status is not MainPaneStatus.ALIVE:
                 warnings.append(f"기존 세션의 메인 창 상태: {status.value}")
-        if missing_main_hooks:
-            warnings.append(launcher.MAIN_HOOKS_WARNING)
         attach = not args.no_attach and _interactive()
         output = {
             "ok": True,
@@ -1563,12 +1466,6 @@ def _command(
                 switch = selfcheck_codex.rollback_codex(
                     rota_home=rota_home, home=home, now=now
                 )
-            elif settings.skip_claude:
-                return 64, {
-                    "ok": False,
-                    "error": "not_configured",
-                    "message": "Claude 경로가 설정되지 않았습니다.",
-                }
             elif args.apply is not None:
                 switch = selfcheck.apply_claude(
                     hub=hub, rota_home=rota_home, home=home, now=now
@@ -1605,33 +1502,19 @@ def _command(
             output: dict[str, object] = {"ok": True, "switch": switch.to_json()}
             code = 0
         else:
-            claude_failed = False
-            if settings.skip_claude:
-                claude_report: dict[str, object] = {
-                    "status": "skipped",
-                    "reason": "not_configured",
-                    "current": None,
-                    "latest": None,
-                    "candidate": None,
-                    "checks": [],
-                    "warnings": [],
-                }
-            else:
-                report = selfcheck.run_claude(
-                    hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
-                )
-                claude_report = report.to_json()
-                claude_failed = report.status == "error"
+            report = selfcheck.run_claude(
+                hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
+            )
             codex_report = selfcheck_codex.run_codex(
                 hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
             )
             output = {
                 "ok": True,
-                "claude": claude_report,
+                "claude": report.to_json(),
                 "codex": codex_report.to_json(),
             }
             code = 0
-            if claude_failed or codex_report.status == "error":
+            if report.status == "error" or codex_report.status == "error":
                 output.update(
                     ok=False,
                     error="selfcheck_error",
@@ -1646,11 +1529,6 @@ def _command(
             now=now,
             secrets=secrets,
         )
-        if settings.skip_claude and not switch_requested:
-            currents = {
-                "claude": selfcheck.CurrentCheck("skipped", "not_configured", None),
-                **currents,
-            }
         output.update(
             current={agent: current.to_json() for agent, current in currents.items()},
             paused=[pause.reason for pause in store.list_pauses(conn)],
@@ -1753,7 +1631,6 @@ def _command(
             ),
             interval_sec=args.interval,
             max_wait_min=args.max_wait,
-            merge_mode=settings.merge_mode,
         )
         code = {
             waiter.Outcome.MERGED: 0,
@@ -1771,7 +1648,6 @@ def _command(
             decision = scheduler.dispatch(
                 conn,
                 _load_spec(paths, task_id),
-                skip_claude=settings.skip_claude,
                 **scheduling,
             )
         elif command == "retry":
@@ -1923,7 +1799,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             args = _parser().parse_args(argv)
             if args.command == "hook":
-                return hooks.run_hook(args.name, agent=args.agent)
+                return hooks.run_hook(args.name)
             code, data = _execute(args, secrets)
             if args.command in {"watch", "events"} or (
                 args.command == "open" and not data
@@ -1940,26 +1816,6 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error": "usage",
                 "message": f"인자 또는 환경 변수가 잘못되었습니다: {exc}",
-            }
-        except config.MainAgentInvalidError as exc:
-            code = 64
-            output = {"ok": False, "error": "main_agent_invalid", "message": str(exc)}
-        except scheduler.LaneUnavailableError as exc:
-            code = 64
-            output = {"ok": False, "error": "lane_unavailable", "message": str(exc)}
-        except launcher.InstructionsTooLargeError:
-            code = 64
-            output = {
-                "ok": False,
-                "error": "instructions_too_large",
-                "message": "메인 지시문이 64KiB를 넘어 Codex 메인을 열 수 없습니다.",
-            }
-        except launcher.CodexHomeUnsafeError:
-            code = 64
-            output = {
-                "ok": False,
-                "error": "codex_home_unsafe",
-                "message": "Codex 메인 홈이 안전하지 않아 열 수 없습니다.",
             }
         except (
             lifecycle.LifecycleError,

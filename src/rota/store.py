@@ -3,9 +3,9 @@
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -852,80 +852,6 @@ def record_main_event(
         return cursor.lastrowid
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Notice:
-    """One row of the notices table (technical design 5.6)."""
-
-    id: int
-    target: str
-    text: str
-    bg_id: int | None
-    exit_code: int | None
-    out_path: str | None
-    created_at: str
-    delivered_at: str | None
-
-
-def insert_notice(
-    conn: sqlite3.Connection,
-    *,
-    target: str,
-    text: str,
-    created_at: str,
-    bg_id: int | None = None,
-    exit_code: int | None = None,
-    out_path: str | None = None,
-) -> int:
-    """Queue one notice and return its id."""
-    with transaction(conn):
-        cursor = conn.execute(
-            """INSERT INTO notices
-            (target, text, bg_id, exit_code, out_path, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)""",
-            (target, text, bg_id, exit_code, out_path, created_at),
-        )
-        return cursor.lastrowid
-
-
-def pending_notices(conn: sqlite3.Connection, *, target: str) -> tuple[Notice, ...]:
-    """Return the target's undelivered notices in id order."""
-    rows = conn.execute(
-        """SELECT id, target, text, bg_id, exit_code, out_path, created_at, delivered_at
-        FROM notices WHERE target = ? AND delivered_at IS NULL ORDER BY id""",
-        (target,),
-    )
-    return tuple(
-        Notice(
-            id=row[0],
-            target=row[1],
-            text=row[2],
-            bg_id=row[3],
-            exit_code=row[4],
-            out_path=row[5],
-            created_at=row[6],
-            delivered_at=row[7],
-        )
-        for row in rows
-    )
-
-
-def claim_notices(
-    conn: sqlite3.Connection, *, target: str, at: str
-) -> tuple[Notice, ...]:
-    """Mark the target's undelivered notices delivered and return them once."""
-    claimed: list[Notice] = []
-    with transaction(conn):
-        for notice in pending_notices(conn, target=target):
-            cursor = conn.execute(
-                """UPDATE notices SET delivered_at = ?
-                WHERE id = ? AND delivered_at IS NULL""",
-                (at, notice.id),
-            )
-            if cursor.rowcount:
-                claimed.append(replace(notice, delivered_at=at))
-    return tuple(claimed)
-
-
 def max_event_id(conn: sqlite3.Connection) -> int:
     """Return the largest events id, or 0 without events."""
     return conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
@@ -941,68 +867,3 @@ def session_started(conn: sqlite3.Connection, *, target: str, after_id: int) -> 
         ).fetchone()
         is not None
     )
-
-
-def idle_stop_wait(conn: sqlite3.Connection, *, target: str) -> tuple[str, int] | None:
-    """Return the session id and wait id of an idle Codex main, or None."""
-    row = conn.execute(
-        """WITH latest_session AS (
-            SELECT id, session_id FROM events
-            WHERE target = ? AND kind = 'session_start'
-            ORDER BY id DESC LIMIT 1
-        )
-        SELECT e.session_id, e.id, e.kind, e.note, s.session_id
-        FROM events AS e JOIN latest_session AS s ON e.id > s.id
-        WHERE e.target = ? AND e.kind IN ('wait_start', 'wait_end')
-        ORDER BY e.id DESC LIMIT 1""",
-        (target, target),
-    ).fetchone()
-    if row is None:
-        return None
-    session_id, wait_id, kind, note, latest_session_id = row
-    if (
-        latest_session_id is not None
-        and session_id == latest_session_id
-        and kind == "wait_start"
-        and note == "idle_stop"
-    ):
-        return session_id, wait_id
-    return None
-
-
-def wait_ended(
-    conn: sqlite3.Connection, *, target: str, session_id: str, after_id: int
-) -> bool:
-    """Return whether the session's wait ended after after_id."""
-    return (
-        conn.execute(
-            "SELECT 1 FROM events WHERE kind = 'wait_end' AND target = ? "
-            "AND session_id = ? AND id > ? LIMIT 1",
-            (target, session_id, after_id),
-        ).fetchone()
-        is not None
-    )
-
-
-def release_notices(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) -> int:
-    """Return notices claimed at this time to the queue."""
-    with transaction(conn):
-        cursor = conn.executemany(
-            "UPDATE notices SET delivered_at = NULL WHERE id = ? AND delivered_at = ?",
-            ((notice_id, at) for notice_id in ids),
-        )
-        return cursor.rowcount
-
-
-def insert_daily_notice(
-    conn: sqlite3.Connection, *, target: str, text: str, created_at: str
-) -> int | None:
-    """Insert a daily notice unless the target already has one with this text."""
-    with transaction(conn):
-        existing = conn.execute(
-            "SELECT 1 FROM notices WHERE target = ? AND text = ? LIMIT 1",
-            (target, text),
-        ).fetchone()
-        if existing is not None:
-            return None
-        return insert_notice(conn, target=target, text=text, created_at=created_at)

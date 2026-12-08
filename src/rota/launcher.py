@@ -6,14 +6,12 @@ import re
 import stat
 import subprocess
 import tempfile
-import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, cast
+from typing import Final
 
-from rota import latest, selfcheck, store, versions
+from rota import latest, selfcheck, versions
 from rota.config import Target, target_paths
 
 MAIN_MODEL: Final = "opus"
@@ -30,74 +28,10 @@ HUB_STALE_WARNING: Final = "허브 클론의 HEAD가 origin/main과 다릅니다
 HUB_FETCH_TIMEOUT_SEC: Final = 30
 AGENT_KEYS: Final = frozenset({"name", "description", "model", "tools"})
 SESSION_SETTINGS_NAME: Final = "claude-settings.json"
-CODEX_HOME_NAME: Final = "codex-main"
-CODEX_PROFILE: Final = "main"
-CODEX_EFFORT: Final = "high"
-INSTRUCTIONS_MAX_BYTES: Final = 64 * 1024
-MAIN_HOOKS_PAUSE: Final = "main_hooks_missing"
-MAIN_HOOKS_WARNING: Final = (
-    "Codex 메인의 session_start 훅 기록이 60초 안에 없어 새 배분을 멈췄습니다."
-)
-SESSION_START_TIMEOUT_SEC: Final = 60.0
-
-
-def main_hooks_pause(target: str) -> str:
-    """Return the pause reason of a target whose main hooks did not start."""
-    return f"{MAIN_HOOKS_PAUSE}:{target}"
-
-
-def _codex_hook(command: str, timeout: int = 10) -> dict[str, object]:
-    return {"type": "command", "command": command, "timeout": timeout}
-
-
-# hooks.json of the Codex main (technical design 5.6, "훅").
-CODEX_HOOKS: Final[dict[str, object]] = {
-    "hooks": {
-        "SessionStart": [{"hooks": [_codex_hook("rota hook session-start", 30)]}],
-        "PreToolUse": [
-            {
-                "matcher": "^Bash$",
-                "hooks": [_codex_hook("rota hook pre-bash --agent codex || exit 2")],
-            },
-            {
-                "matcher": "^apply_patch$",
-                "hooks": [_codex_hook("rota hook pre-patch || exit 2")],
-            },
-        ],
-        "PostToolUse": [
-            {"matcher": ".*", "hooks": [_codex_hook("rota hook post-tool-use")]}
-        ],
-        "SubagentStop": [{"hooks": [_codex_hook("rota hook subagent-stop")]}],
-        "Stop": [{"hooks": [_codex_hook("rota hook stop --agent codex")]}],
-        "UserPromptSubmit": [{"hooks": [_codex_hook("rota hook user-prompt-submit")]}],
-        "SessionEnd": [{"hooks": [_codex_hook("rota hook session-end")]}],
-    }
-}
-
-# rules/default.rules of the Codex main (technical design 5.6, "규칙 파일").
-CODEX_RULES: Final = (
-    'prefix_rule(pattern = ["git", "push", ["--force", "-f", "--force-with-lease", '
-    '"--force-if-includes"]], decision = "forbidden", '
-    'justification = "force push is not allowed")\n'
-    'prefix_rule(pattern = ["gh", "pr", "merge"], decision = "forbidden", '
-    'justification = "only the user or the review tasks merge")\n'
-    'prefix_rule(pattern = ["codex"], decision = "forbidden", '
-    'justification = "run Codex through rota")\n'
-    'prefix_rule(pattern = ["rota", ["resume", "kill"]], decision = "forbidden", '
-    'justification = "only the user resumes or kills a task")\n'
-)
 
 
 class LaunchError(Exception):
     """The main session cannot be launched as asked."""
-
-
-class InstructionsTooLargeError(LaunchError):
-    """The Codex main developer instructions exceed INSTRUCTIONS_MAX_BYTES."""
-
-
-class CodexHomeUnsafeError(LaunchError):
-    """The Codex main home or its auth.json is not what rota expects."""
 
 
 @dataclass(frozen=True)
@@ -408,170 +342,3 @@ def hub_warnings(check: HubCheck, installed: str) -> tuple[str, ...]:
             f"설치된 rota {installed}가 최신 태그 v{check.latest}보다 낮습니다."
         )
     return tuple(warnings)
-
-
-def main_instructions(hub: Path, target: Target) -> str:
-    """Return the Codex main developer instructions (technical design 5.6)."""
-    instructions = _read_main_rules(hub / "config" / "main.md")
-    target_rules = target.path / "CLAUDE.md"
-    try:
-        if target_rules.is_file(follow_symlinks=False):
-            instructions += "\n\n" + target_rules.read_text(
-                encoding="utf-8", newline=""
-            )
-    except (OSError, UnicodeError) as exc:
-        raise LaunchError("Cannot read target CLAUDE.md") from exc
-    if len(instructions.encode("utf-8")) > INSTRUCTIONS_MAX_BYTES:
-        raise InstructionsTooLargeError("Codex main instructions exceed 64 KiB")
-    return instructions
-
-
-def _toml_string(value: str) -> str:
-    # TOML basic strings also require DEL to be escaped.
-    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007F")
-
-
-def _check_codex_directory(path: Path) -> None:
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return
-    if not stat.S_ISDIR(mode):
-        raise CodexHomeUnsafeError(f"Expected a directory for the Codex main: {path}")
-
-
-def _has_codex_auth_link(path: Path) -> bool:
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return False
-    if not stat.S_ISLNK(mode):
-        raise CodexHomeUnsafeError("Codex main auth.json must be a symbolic link")
-    return True
-
-
-def write_codex_home(
-    *, codex_home: Path, user_codex_dir: Path, hub: Path, target: Target, model: str
-) -> None:
-    """Write the dedicated CODEX_HOME of the Codex main (technical design 5.6)."""
-    instructions = main_instructions(hub, target)
-    agents = load_agents(hub / "config" / "agents")
-
-    auth = codex_home / "auth.json"
-    rules_dir = codex_home / "rules"
-    agents_dir = codex_home / "agents"
-    config = [
-        f"model = {_toml_string(model)}\n",
-        f"model_reasoning_effort = {_toml_string(CODEX_EFFORT)}\n",
-        'sandbox_mode = "danger-full-access"\n',
-        'approval_policy = "never"\n',
-        "\n[features]\nplugins = false\n",
-        f'\n[projects.{_toml_string(str(target.path))}]\ntrust_level = "trusted"\n',
-    ]
-    files = {
-        codex_home / f"{CODEX_PROFILE}.config.toml": (
-            f"developer_instructions = {_toml_string(instructions)}\n"
-        ),
-        codex_home / "hooks.json": json.dumps(CODEX_HOOKS, indent=2) + "\n",
-        rules_dir / "default.rules": CODEX_RULES,
-    }
-    for name, agent in agents.items():
-        path = agents_dir / f"{name}.toml"
-        description = _toml_string(cast(str, agent["description"]))
-        prompt = _toml_string(cast(str, agent["prompt"]))
-        config.extend(
-            (
-                f"\n[agents.{_toml_string(name)}]\n",
-                f"description = {description}\n",
-                f"config_file = {_toml_string(str(path))}\n",
-            )
-        )
-        files[path] = f'sandbox_mode = "read-only"\ndeveloper_instructions = {prompt}\n'
-
-    try:
-        _check_codex_directory(codex_home)
-        has_auth = _has_codex_auth_link(auth)
-        _check_codex_directory(rules_dir)
-        _check_codex_directory(agents_dir)
-
-        codex_home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        codex_home.chmod(0o700, follow_symlinks=False)
-        if not has_auth:
-            try:
-                auth.symlink_to((user_codex_dir / "auth.json").absolute())
-            except FileExistsError:
-                _has_codex_auth_link(auth)
-        for directory in (rules_dir, agents_dir):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            directory.chmod(0o700, follow_symlinks=False)
-
-        for path, content in files.items():
-            _write_private_text(path, content)
-        for path in agents_dir.glob("*.toml"):
-            if path not in files and not path.is_dir(follow_symlinks=False):
-                path.unlink(missing_ok=True)
-        _write_private_text(codex_home / "config.toml", "".join(config))
-    except (OSError, UnicodeError) as exc:
-        raise LaunchError("Cannot write Codex main home") from exc
-
-
-def build_codex_plan(
-    *,
-    target: Target,
-    hub: Path,
-    rota_home: Path,
-    default_rota_home: Path,
-    codex: Path,
-    codex_home: Path,
-    selfcheck_warnings: Sequence[str],
-    dirty: bool,
-    prompt: str | None = None,
-) -> LaunchPlan:
-    """Return the launch plan of the Codex main (technical design 5.6)."""
-    if prompt == "":
-        raise LaunchError("Session prompt must not be empty")
-    if not codex.is_absolute():
-        raise LaunchError("Codex path must be absolute")
-    if not target.path.is_dir():
-        raise LaunchError("Target path must be an existing directory")
-
-    argv = (
-        str(codex),
-        "-C",
-        str(target.path),
-        "--profile",
-        CODEX_PROFILE,
-        "--dangerously-bypass-hook-trust",
-    )
-    if prompt is not None:
-        argv += (prompt,)
-    env = _launch_env(target, hub, rota_home, default_rota_home)
-    env["CODEX_HOME"] = str(codex_home)
-    return LaunchPlan(
-        argv=argv,
-        cwd=target.path,
-        env=env,
-        warnings=_launch_warnings(selfcheck_warnings, dirty),
-    )
-
-
-def wait_for_session_start(
-    db_path: Path,
-    *,
-    target: str,
-    after_id: int,
-    timeout: float = SESSION_START_TIMEOUT_SEC,
-    interval: float = 1.0,
-    monotonic: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-) -> bool:
-    """Wait until the target's new session records session_start (5.6)."""
-    deadline = monotonic() + timeout
-    while True:
-        expired = monotonic() >= deadline
-        with closing(store.connect(db_path)) as conn:
-            if store.session_started(conn, target=target, after_id=after_id):
-                return True
-        if expired:
-            return False
-        sleep(interval)

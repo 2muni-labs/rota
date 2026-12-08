@@ -915,44 +915,6 @@ def test_a_real_fetch_returns_status_and_body(
 SKIPPED = AgentLatest(None, "skipped")
 
 
-def test_a_skipped_claude_is_not_fetched_and_recorded_as_skipped(
-    rota_home: Path, hub: Path
-) -> None:
-    fetch = healthy()
-    value = latest.refresh(
-        rota_home=rota_home, hub=hub, now=NOW, fetch=fetch, skip_claude=True
-    )
-    assert value == record(NOW, claude=SKIPPED)
-    assert fetch.calls == [(CODEX_URL, 10)]
-    assert latest.read_record(latest.latest_path(rota_home)) == value
-
-
-def test_a_fresh_skipped_record_is_reused_while_skipping(
-    rota_home: Path, hub: Path
-) -> None:
-    stored = record(NOW - timedelta(hours=1), claude=SKIPPED)
-    latest.write_record(latest.latest_path(rota_home), stored)
-    fetch = healthy()
-    value = latest.refresh(
-        rota_home=rota_home, hub=hub, now=NOW, fetch=fetch, skip_claude=True
-    )
-    assert value == stored
-    assert fetch.calls == []
-
-
-def test_a_fresh_full_record_is_reused_while_skipping(
-    rota_home: Path, hub: Path
-) -> None:
-    stored = record(NOW - timedelta(hours=1))
-    latest.write_record(latest.latest_path(rota_home), stored)
-    fetch = healthy()
-    value = latest.refresh(
-        rota_home=rota_home, hub=hub, now=NOW, fetch=fetch, skip_claude=True
-    )
-    assert value == stored
-    assert fetch.calls == []
-
-
 def test_a_fresh_skipped_record_is_fetched_again_once_claude_returns(
     rota_home: Path, hub: Path
 ) -> None:
@@ -962,33 +924,6 @@ def test_a_fresh_skipped_record_is_fetched_again_once_claude_returns(
     value = latest.refresh(rota_home=rota_home, hub=hub, now=NOW, fetch=fetch)
     assert value == record(NOW)
     assert fetch.calls == [(CLAUDE_URL, 10), (CODEX_URL, 10)]
-
-
-@pytest.mark.parametrize(
-    ("claude", "codex", "expected"),
-    [
-        ("2.1.319", "0.171.0", (CheckLevel.OK, None)),
-        (None, "0.171.0", (CheckLevel.OK, None)),
-        ("2.1.319", "0.160.0", (CheckLevel.WARN, "codex=behind")),
-        (None, None, (CheckLevel.OK, "codex=no_record")),
-    ],
-)
-def test_check_leaves_a_skipped_claude_out(
-    rota_home: Path,
-    hub: Path,
-    claude: str | None,
-    codex: str | None,
-    expected: tuple[CheckLevel, str | None],
-) -> None:
-    write_agents(rota_home, claude, codex)
-    fetch = healthy()
-    assert (
-        latest.check(
-            rota_home=rota_home, hub=hub, now=NOW, fetch=fetch, skip_claude=True
-        )
-        == expected
-    )
-    assert [url for url, _ in fetch.calls] == [CODEX_URL]
 
 
 def test_check_still_judges_claude_by_default(rota_home: Path, hub: Path) -> None:
