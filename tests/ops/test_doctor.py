@@ -13,11 +13,9 @@ from pathlib import Path
 import pytest
 
 from rota import (
-    config,
     doctor,
     latest,
     lifecycle,
-    notify,
     selfcheck,
     service,
     store,
@@ -75,8 +73,6 @@ class Harness:
         self.statuses: dict[str, MainPaneStatus | Exception] = {}
         self.terminals: list[tuple[str, Path]] = []
         self.pane_paths: list[object] = []
-        self.sent: list[dict[str, object]] = []
-        self.outcome = notify.Outcome.SENT
         self.collected: list[dict[str, object]] = []
         self.collect_error: Exception | None = None
         self.kills: list[tuple[str, dict[str, object]]] = []
@@ -119,10 +115,6 @@ class Harness:
                 raise self.status
             return self.status
 
-    def send(self, event: str, **kwargs: object) -> notify.Outcome:
-        self.sent.append({"event": event, **kwargs})
-        return self.outcome
-
     def collect(self, conn: sqlite3.Connection, **kwargs: object) -> GcReport:
         self.collected.append(kwargs)
         if self.collect_error is not None:
@@ -155,16 +147,12 @@ class Harness:
             "run": self.run,
             "free_bytes": self.free_bytes,
             "terminal": self.terminal,
-            "send": self.send,
             "collect": self.collect,
             "kill": self.kill,
             "check_current": self.check_current,
         }
         values.update(overrides)
         return run_doctor(self.conn, **values)  # type: ignore[arg-type]
-
-    def events(self) -> list[object]:
-        return [call["event"] for call in self.sent]
 
 
 def killed_report(task_id: str) -> KillReport:
@@ -222,7 +210,7 @@ def pauses(conn: sqlite3.Connection) -> list[str]:
 # A healthy pass
 
 
-def test_a_healthy_pass_reports_every_item_ok_and_sends_nothing(h: Harness) -> None:
+def test_a_healthy_pass_reports_every_item_ok(h: Harness) -> None:
     report = h.go()
     assert [(c.item, c.level) for c in report.checks] == [
         ("claude_auth", CheckLevel.OK),
@@ -232,7 +220,6 @@ def test_a_healthy_pass_reports_every_item_ok_and_sends_nothing(h: Harness) -> N
         ("agent_versions", CheckLevel.OK),
     ]
     assert all(c.at == NOW.isoformat() for c in report.checks)
-    assert h.sent == []
     assert report.killed == ()
     assert report.paused == ()
     assert report.errors == ()
@@ -324,8 +311,6 @@ def test_targets_are_checked_in_name_order(h: Harness, rota_home: Path) -> None:
         ("one", CheckLevel.OK),
         ("two", CheckLevel.WARN),
     ]
-    assert h.events() == ["doctor_main_session"]
-    assert h.sent[0]["target"] == "two"
 
 
 def test_main_session_without_a_claude_path_is_a_warning(
@@ -461,7 +446,7 @@ def test_github_app_levels(
     assert result_of(h.go(), "github_app") == expected
 
 
-def test_the_token_stays_out_of_the_report_records_and_notifications(
+def test_the_token_stays_out_of_the_report_and_records(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.results["claude"] = (1, "")
@@ -469,7 +454,6 @@ def test_the_token_stays_out_of_the_report_records_and_notifications(
     assert TOKEN not in str(report)
     assert TOKEN not in str(store.list_doctor_checks(conn))
     assert TOKEN not in str(store.list_pauses(conn))
-    assert TOKEN not in str(h.sent)
 
 
 PRIVATE = (
@@ -483,18 +467,6 @@ PRIVATE = (
 PRIVATE_CLAUDE = {"email": "person@example.com", "orgName": "private org"}
 PRIVATE_SELF = {"DNSName": "private-host", "Online": True}
 PRIVATE_ERROR = f"{TOKEN} person@example.com private message"
-
-
-def ntfy_settings(rota_home: Path) -> Config:
-    config_file = config.config_path(rota_home)
-    config_file.write_text("", encoding="utf-8")
-    config_file.chmod(0o600)
-    return Config(
-        claude_path=CLAUDE,
-        retention_days=30,
-        notify_method="ntfy",
-        notify_topic="abcdefghijklmnopqrstuvwxyz012345",
-    )
 
 
 @pytest.mark.parametrize(
@@ -566,33 +538,20 @@ def ntfy_settings(rota_home: Path) -> Config:
         ),
     ],
 )
-def test_private_values_reach_no_report_record_pause_or_notification_body(
+def test_private_values_reach_no_report_record_or_pause(
     h: Harness,
     conn: sqlite3.Connection,
     rota_home: Path,
     results: dict[str, tuple[int, str] | Exception],
     details: dict[str, str],
 ) -> None:
-    bodies: list[bytes] = []
-
-    def transport(url: str, body: bytes, timeout: float) -> None:
-        bodies.append(body)
-
     h.results.update(results)
-    report = h.go(
-        settings=ntfy_settings(rota_home),
-        send=functools.partial(notify.send, transport=transport),
-    )
+    report = h.go()
 
     stored_details = {
         row[0]: row[1] for row in conn.execute("SELECT item, detail FROM doctor_checks")
     }
     assert stored_details == {**details, "disk": "free_gb=50", "agent_versions": None}
-    assert bodies == [
-        b"rota doctor_claude_auth",
-        b"rota doctor_github_app",
-        b"rota doctor_network",
-    ]
 
     tables = [
         tuple(row)
@@ -602,15 +561,11 @@ def test_private_values_reach_no_report_record_pause_or_notification_body(
     for value in PRIVATE:
         assert value not in str(report)
         assert value not in str(tables)
-        assert value.encode() not in b" ".join(bodies)
 
 
-def test_a_github_failure_alerts_but_does_not_pause(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
+def test_a_github_failure_does_not_pause(h: Harness, conn: sqlite3.Connection) -> None:
     h.results["token"] = (1, "")
     report = h.go()
-    assert h.events() == ["doctor_github_app"]
     assert pauses(conn) == []
     assert report.paused == ()
 
@@ -653,7 +608,6 @@ def test_a_low_disk_collects_and_judges_the_new_value(h: Harness) -> None:
     report = h.go()
     assert result_of(report, "disk") == (CheckLevel.OK, "free_gb=20")
     assert report.gc == GcReport(dry_run=False, removed_files=("x/logs/a.1.log",))
-    assert h.events() == []
     assert h.collected == [
         {
             "targets": h.targets,
@@ -726,7 +680,6 @@ def assert_only_network_is_affected(
 ) -> None:
     assert result_of(report, "network") == (CheckLevel.WARN, detail)
     assert stored(conn, "network") is CheckLevel.WARN
-    assert h.events() == ["doctor_network", "doctor_stuck_task"]
     assert report.errors == ()
     assert report.paused == ()
     assert pauses(conn) == []
@@ -795,110 +748,10 @@ def test_tailscale_is_called_by_its_absolute_path() -> None:
     assert doctor.TAILSCALE == "/usr/local/bin/tailscale"
 
 
-# Alerts: only when an item got worse
+# Recording a changed level
 
 
-@pytest.mark.parametrize(
-    ("first", "second", "alerted"),
-    [
-        (5 * GB, 1 * GB, True),  # warn -> fail
-        (50 * GB, 5 * GB, True),  # ok -> warn
-        (5 * GB, 5 * GB, False),  # warn -> warn
-        (1 * GB, 5 * GB, False),  # fail -> warn
-        (5 * GB, 50 * GB, False),  # warn -> ok
-    ],
-)
-def test_disk_alerts_follow_the_level_change(
-    h: Harness, first: int, second: int, alerted: bool
-) -> None:
-    h.free = [first]
-    h.go()
-    h.sent.clear()
-    h.free = [second]
-    h.go()
-    assert h.events() == (["doctor_disk"] if alerted else [])
-
-
-def test_a_first_failure_is_alerted_with_the_measured_arguments(
-    h: Harness, rota_home: Path
-) -> None:
-    h.results["claude"] = (1, "")
-    h.go()
-    assert h.sent == [
-        {
-            "event": "doctor_claude_auth",
-            "settings": SETTINGS,
-            "rota_home": rota_home,
-            "home": rota_home.parent,
-            "now": NOW,
-            "target": "",
-            "level": "fail",
-        }
-    ]
-
-
-def test_a_first_ok_is_not_alerted(h: Harness) -> None:
-    h.go()
-    assert h.sent == []
-
-
-@pytest.mark.parametrize("outcome", [notify.Outcome.FAILED, notify.Outcome.SUPPRESSED])
-def test_an_alert_that_did_not_go_out_is_detected_again(
-    h: Harness, conn: sqlite3.Connection, outcome: notify.Outcome
-) -> None:
-    h.outcome = outcome
-    h.results["claude"] = (1, "")
-    report = h.go()
-    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
-    assert stored(conn, "claude_auth") is CheckLevel.OK
-    h.sent.clear()
-    h.outcome = notify.Outcome.SENT
-    h.go()
-    assert h.events() == ["doctor_claude_auth"]
-    assert stored(conn, "claude_auth") is CheckLevel.FAIL
-
-
-def test_a_suppressed_escalation_keeps_the_previous_level(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    """Warn then fail within 30 minutes must still alert the failure later."""
-    h.free = [5 * GB]
-    h.go()
-    assert stored(conn, "disk") is CheckLevel.WARN
-    h.free = [GB]
-    h.outcome = notify.Outcome.SUPPRESSED
-    h.go()
-    assert stored(conn, "disk") is CheckLevel.WARN
-    h.sent.clear()
-    h.outcome = notify.Outcome.SENT
-    h.go()
-    assert h.events() == ["doctor_disk"]
-
-
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        notify.Outcome.SENT,
-        notify.Outcome.DISABLED,
-        notify.Outcome.REFUSED_PERMISSIONS,
-    ],
-)
-def test_other_alert_outcomes_keep_the_new_level(
-    h: Harness, conn: sqlite3.Connection, outcome: notify.Outcome
-) -> None:
-    h.outcome = outcome
-    h.results["claude"] = (1, "")
-    h.go()
-    assert stored(conn, "claude_auth") is CheckLevel.FAIL
-    h.sent.clear()
-    h.go()
-    assert h.sent == []
-
-
-def test_a_pause_does_not_depend_on_the_alert(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.outcome = notify.Outcome.FAILED
+def test_a_failure_pauses_at_once(h: Harness, conn: sqlite3.Connection) -> None:
     h.results["claude"] = (1, "")
     h.go()
     assert pauses(conn) == ["claude_auth"]
@@ -942,7 +795,6 @@ def test_a_leftover_codex_auth_pause_is_lifted(
     assert pauses(conn) == []
     assert report.paused == ()
     assert "codex_auth" not in {c.item for c in report.checks}
-    assert h.sent == []
 
 
 def test_a_disk_failure_pauses_and_a_warning_clears_it(
@@ -1034,16 +886,6 @@ def test_a_failing_disk_measurement_is_isolated(h: Harness) -> None:
     assert result_of(report, "network") == (CheckLevel.OK, None)
 
 
-def test_a_failing_send_is_isolated(h: Harness, conn: sqlite3.Connection) -> None:
-    def broken(event: str, **kwargs: object) -> notify.Outcome:
-        raise RuntimeError("private")
-
-    h.results["claude"] = (1, "")
-    report = h.go(send=broken)
-    assert report.errors == ("claude_auth RuntimeError",)
-    assert result_of(report, "network") == (CheckLevel.OK, None)
-
-
 def test_no_error_holds_a_message(h: Harness) -> None:
     def broken(path: Path) -> int:
         raise OSError("private detail")
@@ -1094,7 +936,7 @@ def add_running(
 LIMIT = timedelta(seconds=2700 + 600)
 
 
-def test_a_task_past_its_limit_is_killed_and_alerted(
+def test_a_task_past_its_limit_is_killed(
     h: Harness, conn: sqlite3.Connection, rota_home: Path
 ) -> None:
     add_running(conn, "a", started=NOW - LIMIT - timedelta(seconds=1))
@@ -1108,18 +950,6 @@ def test_a_task_past_its_limit_is_killed_and_alerted(
                 "environ": {"HOME": str(rota_home.parent)},
             },
         )
-    ]
-    assert h.sent == [
-        {
-            "event": "doctor_stuck_task",
-            "settings": SETTINGS,
-            "rota_home": rota_home,
-            "home": rota_home.parent,
-            "now": NOW,
-            "target": "sample",
-            "task_id": "a",
-            "dedup": False,
-        }
     ]
 
 
@@ -1178,7 +1008,6 @@ def test_a_second_run_is_timed_from_its_own_start(
     report = h.go()
     assert report.killed == ()
     assert h.kills == []
-    assert h.sent == []
     assert report.errors == ()
 
 
@@ -1222,49 +1051,17 @@ def test_every_target_is_checked_for_stuck_tasks(
 ) -> None:
     add_running(conn, "a", started=NOW - LIMIT * 2, target="elsewhere")
     assert h.go().killed == ("a",)
-    assert h.sent[0]["target"] == "elsewhere"
 
 
-def test_each_kill_gets_its_own_alert_within_one_pass(
+def test_each_stuck_task_is_killed_within_one_pass(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     add_running(conn, "a", started=NOW - LIMIT * 2)
     add_running(conn, "bb", started=NOW - LIMIT * 2)
     assert h.go().killed == ("a", "bb")
-    assert [call["task_id"] for call in h.sent] == ["a", "bb"]
-    assert all(call["dedup"] is False for call in h.sent)
 
 
-def test_a_real_send_delivers_every_kill_of_one_target(
-    h: Harness, conn: sqlite3.Connection, rota_home: Path
-) -> None:
-    """The dedup key of doctor events holds no task id: two kills must both go out."""
-    config_file = config.config_path(rota_home)
-    config_file.write_text("", encoding="utf-8")
-    config_file.chmod(0o600)
-    settings = Config(
-        claude_path=CLAUDE,
-        notify_method="ntfy",
-        notify_topic="abcdefghijklmnopqrstuvwxyz012345",
-    )
-    bodies: list[bytes] = []
-
-    def transport(url: str, body: bytes, timeout: float) -> None:
-        bodies.append(body)
-
-    add_running(conn, "a", started=NOW - LIMIT * 2)
-    add_running(conn, "bb", started=NOW - LIMIT * 2)
-    h.go(
-        settings=settings,
-        send=functools.partial(notify.send, transport=transport),
-    )
-    assert bodies == [
-        b"rota doctor_stuck_task target=sample task=a",
-        b"rota doctor_stuck_task target=sample task=bb",
-    ]
-
-
-def test_a_runner_that_finished_first_is_not_counted_or_alerted(
+def test_a_runner_that_finished_first_is_not_counted(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     add_running(conn, "a", started=NOW - LIMIT * 2)
@@ -1277,7 +1074,6 @@ def test_a_runner_that_finished_first_is_not_counted_or_alerted(
         signalled=False,
     )
     assert h.go().killed == ()
-    assert h.sent == []
 
 
 def test_a_failed_kill_is_reported_and_the_next_task_continues(
@@ -1289,7 +1085,6 @@ def test_a_failed_kill_is_reported_and_the_next_task_continues(
     report = h.go()
     assert report.errors == ("stuck_task/a LifecycleError",)
     assert report.killed == ("bb",)
-    assert [call["task_id"] for call in h.sent] == ["bb"]
 
 
 def test_an_unreadable_start_time_is_isolated(
@@ -1339,75 +1134,15 @@ def test_the_real_runner_and_free_bytes_defaults_are_the_documented_ones() -> No
     signature = inspect.signature(run_doctor)
     defaults: dict[str, Callable[..., object] | int] = {
         "run": doctor.service.run_command,
-        "send": notify.send,
         "disk_warn_gb": 10,
         "disk_fail_gb": 2,
     }
     for name, expected in defaults.items():
         assert signature.parameters[name].default == expected
+    assert "send" not in signature.parameters
 
 
 # Alerts and writes
-
-
-def arrange_main_session(h: Harness, conn: sqlite3.Connection) -> None:
-    add_target(h, "one")
-    record_for(h.rota_home, "one")
-    h.statuses["rota-one"] = MainPaneStatus.PANE_DEAD
-
-
-def arrange_result(key: str) -> Callable[[Harness, sqlite3.Connection], None]:
-    def arrange(h: Harness, conn: sqlite3.Connection) -> None:
-        h.results[key] = (1, "")
-
-    return arrange
-
-
-def arrange_disk(h: Harness, conn: sqlite3.Connection) -> None:
-    h.free = [GB]
-
-
-def arrange_stuck(h: Harness, conn: sqlite3.Connection) -> None:
-    add_running(conn, "a", started=NOW - LIMIT * 2)
-
-
-@pytest.mark.parametrize(
-    ("event", "arrange"),
-    [
-        ("doctor_main_session", arrange_main_session),
-        ("doctor_claude_auth", arrange_result("claude")),
-        ("doctor_github_app", arrange_result("token")),
-        ("doctor_disk", arrange_disk),
-        ("doctor_network", arrange_result("tailscale")),
-        ("doctor_stuck_task", arrange_stuck),
-    ],
-)
-def test_no_write_lock_is_held_while_an_alert_goes_out(
-    h: Harness,
-    conn: sqlite3.Connection,
-    rota_home: Path,
-    event: str,
-    arrange: Callable[[Harness, sqlite3.Connection], None],
-) -> None:
-    """A slow ntfy must not make another rota process fail with database is locked."""
-    arrange(h, conn)
-    other = sqlite3.connect(rota_home / "state.db", timeout=0, isolation_level=None)
-    seen: list[tuple[str, bool, str]] = []
-
-    def probe(sent: str, **kwargs: object) -> notify.Outcome:
-        try:
-            other.execute("BEGIN IMMEDIATE")
-            other.execute("ROLLBACK")
-            lock = "free"
-        except sqlite3.OperationalError:
-            lock = "locked"
-        seen.append((sent, conn.in_transaction, lock))
-        return notify.Outcome.SENT
-
-    report = h.go(send=probe)
-    other.close()
-    assert seen == [(event, False, "free")]
-    assert report.errors == ()
 
 
 LATER = NOW + timedelta(minutes=10)
@@ -1425,46 +1160,6 @@ def fail_with(error: Exception) -> Callable[..., object]:
         raise error
 
     return broken
-
-
-def test_an_alert_that_raises_changes_no_record_or_pause(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.go()
-    before = row_of(conn, "claude_auth")
-    h.results["claude"] = (1, "")
-    report = h.go(send=fail_with(RuntimeError("private")), now=LATER)
-    assert report.errors == ("claude_auth RuntimeError",)
-    # The judgment itself stands, so the item is in both checks and errors.
-    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
-    assert row_of(conn, "claude_auth") == before
-    assert pauses(conn) == []
-    assert not conn.in_transaction
-
-
-def test_an_escalation_alert_that_raises_keeps_the_warning(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.free = [5 * GB]
-    h.go()
-    before = row_of(conn, "disk")
-    h.free = [GB]
-    report = h.go(send=fail_with(RuntimeError("private")), now=LATER)
-    assert report.errors == ("disk RuntimeError",)
-    assert row_of(conn, "disk") == before
-    assert pauses(conn) == []
-
-
-def test_an_alert_that_raised_is_sent_on_the_next_pass(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    h.go()
-    h.results["claude"] = (1, "")
-    h.go(send=fail_with(RuntimeError("private")), now=LATER)
-    h.go(now=LATER)
-    assert h.events() == ["doctor_claude_auth"]
-    assert stored(conn, "claude_auth") is CheckLevel.FAIL
-    assert pauses(conn) == ["claude_auth"]
 
 
 def test_a_failed_pause_write_leaves_the_record_as_it_was(
@@ -1532,22 +1227,6 @@ def test_a_failed_record_write_adds_no_pause(
     assert not conn.in_transaction
 
 
-def test_a_failed_write_after_a_suppressed_alert_changes_nothing(
-    h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    h.go()
-    before = row_of(conn, "claude_auth")
-    h.results["claude"] = (1, "")
-    h.outcome = notify.Outcome.SUPPRESSED
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            store, "add_pause", fail_with(sqlite3.OperationalError("private"))
-        )
-        h.go(now=LATER)
-    assert row_of(conn, "claude_auth") == before
-    assert pauses(conn) == []
-
-
 def test_a_pass_after_a_failed_write_finishes_the_job(
     h: Harness, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1583,73 +1262,6 @@ def test_the_configured_tailscale_path_replaces_the_constant(h: Harness) -> None
     assert seen == [[custom, "status", "--json"]]
     assert result_of(report, "network") == (CheckLevel.OK, None)
     assert not any(argv[0] == doctor.TAILSCALE for argv in h.commands)
-
-
-# The real dedup key
-
-
-def real_sender(bodies: list[bytes]) -> Callable[..., notify.Outcome]:
-    def transport(url: str, body: bytes, timeout: float) -> None:
-        bodies.append(body)
-
-    return functools.partial(notify.send, transport=transport)
-
-
-@pytest.mark.parametrize(
-    ("free", "level"), [(5 * GB, "warn"), (GB, "fail")], ids=["warn", "fail"]
-)
-def test_an_item_alert_carries_this_verdict(h: Harness, free: int, level: str) -> None:
-    h.free = [free]
-    h.go()
-    assert h.sent[0]["level"] == level
-
-
-def test_a_warning_that_becomes_a_failure_alerts_twice_within_the_window(
-    h: Harness, conn: sqlite3.Connection, rota_home: Path
-) -> None:
-    bodies: list[bytes] = []
-    send = real_sender(bodies)
-    settings = ntfy_settings(rota_home)
-    h.free = [5 * GB]
-    h.go(settings=settings, send=send)
-    h.free = [GB]
-    h.go(settings=settings, send=send, now=NOW + timedelta(minutes=10))
-    assert bodies == [b"rota doctor_disk", b"rota doctor_disk"]
-    assert stored(conn, "disk") is CheckLevel.FAIL
-    assert pauses(conn) == ["disk"]
-
-
-def test_a_repeated_failure_is_suppressed_and_alerted_after_the_window(
-    h: Harness, conn: sqlite3.Connection, rota_home: Path
-) -> None:
-    """Failure, recovery and failure in 30 minutes share a key: the record keeps it."""
-    bodies: list[bytes] = []
-    send = real_sender(bodies)
-    settings = ntfy_settings(rota_home)
-    h.results["claude"] = (1, "")
-    h.go(settings=settings, send=send)
-    h.results["claude"] = (0, CLAUDE_OK)
-    h.go(settings=settings, send=send, now=NOW + timedelta(minutes=10))
-    h.results["claude"] = (1, "")
-    report = h.go(settings=settings, send=send, now=NOW + timedelta(minutes=20))
-
-    assert bodies == [b"rota doctor_claude_auth"]
-    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
-    assert stored(conn, "claude_auth") is CheckLevel.OK
-    assert pauses(conn) == ["claude_auth"]
-
-    h.go(settings=settings, send=send, now=NOW + timedelta(minutes=30))
-    assert bodies == [b"rota doctor_claude_auth", b"rota doctor_claude_auth"]
-    assert stored(conn, "claude_auth") is CheckLevel.FAIL
-
-
-def test_a_stuck_task_alert_passes_no_level(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
-    add_running(conn, "a", started=NOW - LIMIT * 2)
-    h.go()
-    assert "level" not in h.sent[0]
-    assert h.sent[0]["dedup"] is False
 
 
 # track_sync: the GitHub tracking sync of each target
@@ -1762,7 +1374,7 @@ def test_doctor_checks_track_sync_per_target_after_the_main_sessions(
     assert report.errors == ()
 
 
-def test_a_track_sync_warning_alerts_once_and_never_pauses(
+def test_a_track_sync_warning_is_recorded_and_never_pauses(
     h: Harness, conn: sqlite3.Connection, rota_home: Path
 ) -> None:
     add_target(h, "alpha")
@@ -1770,13 +1382,11 @@ def test_a_track_sync_warning_alerts_once_and_never_pauses(
     track_runs(conn, "alpha", "auth_failed", "auth_failed", "auth_failed")
     h.go()
     h.go()
-    assert h.events() == ["doctor_track_sync"]
-    assert h.sent[0]["target"] == "alpha"
-    assert h.sent[0]["level"] == "warn"
+    assert stored(conn, "track_sync", "alpha") is CheckLevel.WARN
     assert pauses(conn) == []
 
 
-def test_track_sync_recovery_is_recorded_without_an_alert(
+def test_track_sync_recovery_is_recorded(
     h: Harness, conn: sqlite3.Connection, rota_home: Path
 ) -> None:
     add_target(h, "alpha")
@@ -1784,7 +1394,6 @@ def test_track_sync_recovery_is_recorded_without_an_alert(
     h.go()
     track_runs(conn, "alpha", None)
     h.go()
-    assert h.events() == ["doctor_track_sync"]
     assert stored(conn, "track_sync", "alpha") is CheckLevel.OK
 
 
@@ -1861,8 +1470,6 @@ def test_an_unverified_claude_fails_and_pauses_dispatch(
     assert report.paused == ("agent_unverified",)
     assert [p.note for p in store.list_pauses(conn)] == [detail]
     assert stored(conn, "agent_versions") is CheckLevel.FAIL
-    assert h.events() == ["doctor_agent_versions"]
-    assert h.sent[0]["level"] == "fail"
 
 
 def test_a_verified_claude_lifts_the_pause(
@@ -1882,7 +1489,6 @@ def test_a_continuing_mismatch_notifies_once(
     h.current = CurrentCheck("mismatch", "version", "2.1.319")
     h.go()
     h.go()
-    assert h.events() == ["doctor_agent_versions"]
     assert pauses(conn) == ["agent_unverified"]
 
 
@@ -1979,19 +1585,13 @@ def test_a_behind_agent_warns_once_without_pausing(
     assert report.paused == ()
     assert pauses(conn) == []
     assert stored(conn, "agent_latest") is CheckLevel.WARN
-    assert h.events() == ["doctor_agent_latest"]
-    assert h.sent[0]["level"] == "warn"
     h.go(hub=HUB, check_latest=check)
-    assert h.events() == ["doctor_agent_latest"]
 
 
-def test_an_ok_detail_is_kept_without_notifying(
-    h: Harness, conn: sqlite3.Connection
-) -> None:
+def test_an_ok_detail_is_kept(h: Harness, conn: sqlite3.Connection) -> None:
     check = LatestCheck((CheckLevel.OK, "claude=unknown"))
     report = h.go(hub=HUB, check_latest=check)
     assert result_of(report, "agent_latest") == (CheckLevel.OK, "claude=unknown")
-    assert h.events() == []
 
 
 def test_agent_latest_never_touches_an_existing_pause(
@@ -2084,3 +1684,31 @@ def test_a_claude_main_pane_is_checked_with_the_claude_path(
     h.statuses["rota-one"] = MainPaneStatus.ALIVE
     h.go()
     assert h.pane_paths == [CLAUDE]
+
+
+def test_an_escalation_is_recorded_at_once(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    # ADR 0051: nothing is sent, so a new level is stored on the pass that sees it.
+    h.free = [5 * GB]
+    h.go()
+    assert stored(conn, "disk") is CheckLevel.WARN
+    h.free = [GB]
+    h.go(now=NOW + timedelta(minutes=10))
+    assert stored(conn, "disk") is CheckLevel.FAIL
+    assert pauses(conn) == ["disk"]
+
+
+def test_a_failure_after_a_recovery_is_recorded_again(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    h.results["claude"] = (1, "")
+    h.go()
+    h.results["claude"] = (0, CLAUDE_OK)
+    h.go(now=NOW + timedelta(minutes=10))
+    assert stored(conn, "claude_auth") is CheckLevel.OK
+    h.results["claude"] = (1, "")
+    report = h.go(now=NOW + timedelta(minutes=20))
+    assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
+    assert stored(conn, "claude_auth") is CheckLevel.FAIL
+    assert pauses(conn) == ["claude_auth"]

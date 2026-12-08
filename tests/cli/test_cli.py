@@ -3669,7 +3669,7 @@ def test_open_checks_the_configured_claude_path(
 
 
 @pytest.mark.usefixtures("openable")
-def test_open_pauses_dispatch_and_notifies_once_without_a_record(
+def test_open_pauses_dispatch_without_a_record_and_sends_nothing(
     rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_current(monkeypatch, CurrentCheck("no_record", None, None))
@@ -3678,12 +3678,9 @@ def test_open_pauses_dispatch_and_notifies_once_without_a_record(
     assert code == 0, data
     assert data["warnings"] == [NO_RECORD_WARNING]
     assert pause_rows(env) == [("agent_unverified", "claude=no_record")]
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "claude")
-    ]
     open_options(terminals)["exists"] = True
     rota("open", TARGET)
-    assert len(sent) == 1
+    assert sent == []
     assert pause_rows(env) == [("agent_unverified", "claude=no_record")]
 
 
@@ -5278,7 +5275,7 @@ def test_selfcheck_other_statuses_exit_zero(
 
 
 @pytest.mark.usefixtures("selfcheckable")
-def test_selfcheck_pauses_on_an_unverified_version_and_notifies_once(
+def test_selfcheck_pauses_on_an_unverified_version_and_sends_nothing(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_run_claude(monkeypatch)
@@ -5289,9 +5286,7 @@ def test_selfcheck_pauses_on_an_unverified_version_and_notifies_once(
     assert data["paused"] == ["agent_unverified"]
     assert pause_rows(env) == [("agent_unverified", "claude=mismatch:version")]
     rota("selfcheck")
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "claude")
-    ]
+    assert sent == []
 
 
 @pytest.mark.usefixtures("selfcheckable")
@@ -5319,9 +5314,7 @@ def test_selfcheck_without_agent_paths_pauses_without_checking(
     assert data["current"] == {"claude": not_configured}
     assert current == []
     assert pause_rows(env) == [("agent_unverified", "claude=error:not_configured")]
-    assert [(c["args"], c["target"]) for c in sent] == [
-        (("agent_unverified",), "claude")
-    ]
+    assert sent == []
 
 
 def test_selfcheck_needs_the_hub(rota: Call, monkeypatch: pytest.MonkeyPatch) -> None:

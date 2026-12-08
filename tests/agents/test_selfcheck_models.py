@@ -307,9 +307,6 @@ def test_a_candidate_whose_aliases_do_not_resolve_fails(world: World) -> None:
     assert candidate["status"] == "failed"  # type: ignore[index]
     assert candidate["models"] is None  # type: ignore[index]
     assert not (world.versions / "2.1.326").exists()
-    assert [(e, kw["target"]) for e, kw in world.sent.calls] == [
-        ("selfcheck_failed", "claude@2.1.326")
-    ]
 
 
 def test_a_failed_session_check_resolves_nothing(world: World) -> None:
