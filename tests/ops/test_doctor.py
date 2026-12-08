@@ -218,6 +218,7 @@ def test_a_healthy_pass_reports_every_item_ok(h: Harness) -> None:
         ("disk", CheckLevel.OK),
         ("network", CheckLevel.OK),
         ("agent_versions", CheckLevel.OK),
+        ("notify_config", CheckLevel.OK),
     ]
     assert all(c.at == NOW.isoformat() for c in report.checks)
     assert report.killed == ()
@@ -243,6 +244,7 @@ def test_every_item_is_recorded(h: Harness, conn: sqlite3.Connection) -> None:
         "disk",
         "network",
         "agent_versions",
+        "notify_config",
     }
 
 
@@ -551,7 +553,12 @@ def test_private_values_reach_no_report_record_or_pause(
     stored_details = {
         row[0]: row[1] for row in conn.execute("SELECT item, detail FROM doctor_checks")
     }
-    assert stored_details == {**details, "disk": "free_gb=50", "agent_versions": None}
+    assert stored_details == {
+        **details,
+        "disk": "free_gb=50",
+        "agent_versions": None,
+        "notify_config": None,
+    }
 
     tables = [
         tuple(row)
@@ -1418,6 +1425,7 @@ def test_a_track_sync_error_is_isolated(
         "disk",
         "network",
         "agent_versions",
+        "notify_config",
     ]
 
 
@@ -1483,7 +1491,7 @@ def test_a_verified_claude_lifts_the_pause(
     assert pauses(conn) == []
 
 
-def test_a_continuing_mismatch_notifies_once(
+def test_a_continuing_mismatch_keeps_one_pause(
     h: Harness, conn: sqlite3.Connection
 ) -> None:
     h.current = CurrentCheck("mismatch", "version", "2.1.319")
@@ -1530,7 +1538,7 @@ def test_an_exception_in_the_check_is_isolated(
     h.current = RuntimeError("boom")
     report = h.go()
     assert report.errors == ("agent_versions RuntimeError",)
-    assert [c.item for c in report.checks][-1] == "network"
+    assert [c.item for c in report.checks][-2:] == ["network", "notify_config"]
 
 
 # agent_latest (m-p5-latest)
@@ -1564,7 +1572,7 @@ def test_agent_latest_runs_after_agent_versions_with_the_hub(
     check = LatestCheck((CheckLevel.OK, None))
     report = h.go(hub=HUB, check_latest=check)
     items = [c.item for c in report.checks]
-    assert items[-2:] == ["agent_versions", "agent_latest"]
+    assert items[-3:] == ["agent_versions", "agent_latest", "notify_config"]
     assert result_of(report, "agent_latest") == (CheckLevel.OK, None)
     assert check.calls == [{"rota_home": rota_home, "hub": HUB, "now": NOW}]
 
@@ -1712,3 +1720,32 @@ def test_a_failure_after_a_recovery_is_recorded_again(
     assert result_of(report, "claude_auth") == (CheckLevel.FAIL, "exit=1")
     assert stored(conn, "claude_auth") is CheckLevel.FAIL
     assert pauses(conn) == ["claude_auth"]
+
+
+# notify_config (ADR 0051)
+
+
+def test_a_leftover_notify_table_is_a_warning_that_never_pauses(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    settings = Config(
+        claude_path=CLAUDE, retention_days=30, notify_config_obsolete=True
+    )
+    report = h.go(settings=settings)
+    assert result_of(report, "notify_config") == (CheckLevel.WARN, "obsolete")
+    assert stored(conn, "notify_config") is CheckLevel.WARN
+    assert pauses(conn) == []
+    assert report.paused == ()
+    assert report.errors == ()
+
+
+def test_a_removed_notify_table_is_ok_again(
+    h: Harness, conn: sqlite3.Connection
+) -> None:
+    obsolete = Config(
+        claude_path=CLAUDE, retention_days=30, notify_config_obsolete=True
+    )
+    h.go(settings=obsolete)
+    report = h.go(now=LATER)
+    assert result_of(report, "notify_config") == (CheckLevel.OK, None)
+    assert stored(conn, "notify_config") is CheckLevel.OK

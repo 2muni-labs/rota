@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import config, fulltest, gate, gitops, notify, sandbox, store
+from rota import config, fulltest, gate, gitops, sandbox, store
 from rota.cli import main
 from rota.config import Target, TargetPaths, target_paths
 from rota.fulltest import FulltestOutcome, FulltestReport, run_fulltest
@@ -605,24 +605,6 @@ def fake_run(monkeypatch: pytest.MonkeyPatch) -> FakeRun:
     return FakeRun(monkeypatch)
 
 
-class FakeSend:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.calls: list[tuple[str, dict[str, object]]] = []
-        self.error: Exception | None = None
-        monkeypatch.setattr(notify, "send", self)
-
-    def __call__(self, event: str, **kwargs: object) -> notify.Outcome:
-        self.calls.append((event, kwargs))
-        if self.error is not None:
-            raise self.error
-        return notify.Outcome.SENT
-
-
-@pytest.fixture
-def fake_send(monkeypatch: pytest.MonkeyPatch) -> FakeSend:
-    return FakeSend(monkeypatch)
-
-
 def plain(value: FulltestReport) -> dict[str, object]:
     return json.loads(json.dumps(asdict(value)))
 
@@ -631,7 +613,6 @@ def test_cli_runs_one_target_from_rota_target(
     rota: Call,
     env: Path,
     fake_run: FakeRun,
-    fake_send: FakeSend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ROTA_TARGET", ALPHA)
@@ -646,20 +627,15 @@ def test_cli_runs_one_target_from_rota_target(
     assert call["paths"] == target_paths(env, ALPHA)
     assert call["timeout_sec"] == 7 * 60
     assert isinstance(call["conn"], sqlite3.Connection)
-    assert fake_send.calls == []
 
 
-def test_cli_runs_one_target_from_the_option(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
-) -> None:
+def test_cli_runs_one_target_from_the_option(rota: Call, fake_run: FakeRun) -> None:
     code, _ = rota("fulltest", "--target", BETA)
     assert code == 0
     assert [c["target"].name for c in fake_run.calls] == [BETA]  # type: ignore[attr-defined]
 
 
-def test_cli_all_runs_every_target_by_name(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
-) -> None:
+def test_cli_all_runs_every_target_by_name(rota: Call, fake_run: FakeRun) -> None:
     fake_run.outcomes[ALPHA] = FulltestOutcome.BUSY
     code, data = rota("fulltest", "--all")
     assert code == 0
@@ -668,7 +644,6 @@ def test_cli_all_runs_every_target_by_name(
     assert [r["target"] for r in data["results"]] == [ALPHA, BETA]  # type: ignore[index]
     assert [r["outcome"] for r in data["results"]] == ["busy", "passed"]  # type: ignore[index]
     assert len({id(c["conn"]) for c in fake_run.calls}) == 1
-    assert fake_send.calls == []
 
 
 @pytest.mark.parametrize(
@@ -685,7 +660,6 @@ def test_cli_exits_20_without_sending_on_a_result_that_did_not_pass(
     rota: Call,
     env: Path,
     fake_run: FakeRun,
-    fake_send: FakeSend,
     outcome: FulltestOutcome,
 ) -> None:
     fake_run.outcomes[BETA] = outcome
@@ -700,11 +674,10 @@ def test_cli_exits_20_without_sending_on_a_result_that_did_not_pass(
             plain(report_for(BETA, outcome)),
         ],
     }
-    assert fake_send.calls == []
 
 
 def test_cli_all_isolates_an_unexpected_error_per_target(
-    rota: Call, env: Path, fake_run: FakeRun, fake_send: FakeSend
+    rota: Call, env: Path, fake_run: FakeRun
 ) -> None:
     fake_run.errors[ALPHA] = sqlite3.OperationalError("private detail")
     code, data = rota("fulltest", "--all")
@@ -719,12 +692,11 @@ def test_cli_all_isolates_an_unexpected_error_per_target(
         ],
     }
     assert [c["target"].name for c in fake_run.calls] == [ALPHA, BETA]  # type: ignore[attr-defined]
-    assert fake_send.calls == []
     assert "private" not in json.dumps(data)
 
 
 def test_cli_all_reports_every_target_that_raised(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
+    rota: Call, fake_run: FakeRun
 ) -> None:
     fake_run.errors[ALPHA] = ValueError("x")
     fake_run.errors[BETA] = RuntimeError("y")
@@ -734,17 +706,15 @@ def test_cli_all_reports_every_target_that_raised(
         {"target": ALPHA, "outcome": "error", "detail": "ValueError"},
         {"target": BETA, "outcome": "error", "detail": "RuntimeError"},
     ]
-    assert fake_send.calls == []
 
 
 def test_cli_one_target_still_raises_an_unexpected_error(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
+    rota: Call, fake_run: FakeRun
 ) -> None:
     fake_run.errors[BETA] = RuntimeError("private detail")
     code, data = rota("fulltest", "--target", BETA)
     assert code == 70
     assert data["ok"] is False and data["error"] == "internal"
-    assert fake_send.calls == []
 
 
 @pytest.mark.parametrize(
@@ -759,7 +729,6 @@ def test_cli_one_target_still_raises_an_unexpected_error(
 def test_cli_usage_errors(
     rota: Call,
     fake_run: FakeRun,
-    fake_send: FakeSend,
     monkeypatch: pytest.MonkeyPatch,
     args: tuple[str, ...],
     environ: dict[str, str],
@@ -769,12 +738,10 @@ def test_cli_usage_errors(
     code, data = rota(*args)
     assert code == USAGE
     assert data["ok"] is False and data["error"] == "usage"
-    assert fake_run.calls == [] and fake_send.calls == []
+    assert fake_run.calls == []
 
 
-def test_cli_an_unknown_target_is_refused(
-    rota: Call, fake_run: FakeRun, fake_send: FakeSend
-) -> None:
+def test_cli_an_unknown_target_is_refused(rota: Call, fake_run: FakeRun) -> None:
     code, data = rota("fulltest", "--target", "gamma")
     assert code == 64
     assert data["ok"] is False

@@ -414,8 +414,9 @@ def test_rewrites_the_runtime_input_files(world: World) -> None:
     assert tracking["records"]["ext-rec"]["issue_url"] == f"{OTHER_URL}/issues/9"
     assert tracking["tasks"] == {"old-task": {"record_id": "old-rec"}}
 
+    # notify.json of the retired notifications is moved as it is (ADR 0051).
     assert json.loads((dest / "notify.json").read_text("utf-8")) == {
-        f"{NEW}|needs_review|t-old": AT,
+        f"{OLD}|needs_review|t-old": AT,
         f"{OTHER}|needs_review|t-other": AT,
         "quota": AT,
     }
@@ -440,7 +441,6 @@ def test_rewrites_the_runtime_input_files(world: World) -> None:
         f"{NEW}/.rota-target.toml",
         f"{NEW}/tasks/t-old.md",
         f"{NEW}/github-tracking.json",
-        "notify.json",
         "agents.json",
     }
     assert report.worktrees_left == [str(new_root / "worktrees" / "leftover")]
@@ -505,10 +505,6 @@ def _tracking_records_not_object(world: World) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def _broken_notify(world: World) -> None:
-    (world.source / "notify.json").write_text("[", encoding="utf-8")
-
-
 def _broken_agents(world: World) -> None:
     (world.source / "agents.json").write_text("nope", encoding="utf-8")
 
@@ -533,7 +529,6 @@ def _broken_agents(world: World) -> None:
         pytest.param(
             _tracking_records_not_object, {}, id="tracking-records-not-object"
         ),
-        pytest.param(_broken_notify, {}, id="notify-not-json"),
         pytest.param(_broken_agents, {}, id="agents-not-json"),
     ],
 )
@@ -622,3 +617,11 @@ def test_a_foreign_key_violation_restores_the_source(world: World) -> None:
     after = snapshot(world.source)
     assert after["db"] == before["db"]
     assert after["files"] == before["files"]
+
+
+def test_a_broken_notify_state_is_moved_without_being_read(world: World) -> None:
+    (world.source / "notify.json").write_text("[", encoding="utf-8")
+    report = run(world)
+    assert report.outcome == "migrated", report
+    assert "notify.json" not in report.files
+    assert (world.destination / "notify.json").read_text("utf-8") == "["

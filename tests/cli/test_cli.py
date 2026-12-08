@@ -30,12 +30,10 @@ from rota import (
     gc,
     github,
     lifecycle,
-    notify,
     prflow,
     render,
     review,
     sandbox,
-    scheduler,
     service,
     store,
     versions,
@@ -2199,7 +2197,7 @@ def test_wait_refuses_a_branch_without_required_checks(
 
 @pytest.mark.usefixtures("target", "fast_wait")
 def test_wait_records_needs_user_once_and_sends_nothing(
-    rota: Call, env: Env, reviews: FakeReview, sent: list[dict[str, object]]
+    rota: Call, env: Env, reviews: FakeReview
 ) -> None:
     insert(env, pr_url=URL)
     add_token_script(env)
@@ -2208,7 +2206,6 @@ def test_wait_records_needs_user_once_and_sends_nothing(
     code, data = rota("wait", TASK, "--merged")
     assert code == 0, data
     assert data["notified"] == ["user_wait"]
-    assert sent == []
 
 
 @pytest.mark.parametrize(
@@ -2277,7 +2274,6 @@ def test_wait_passes_its_options_and_the_target_to_the_waiter(
     rota: Call,
     env: Env,
     monkeypatch: pytest.MonkeyPatch,
-    sent: list[dict[str, object]],
     options: tuple[str, ...],
     interval: int,
     limit: int,
@@ -2320,7 +2316,6 @@ def test_wait_passes_its_options_and_the_target_to_the_waiter(
     # Nothing is issued until the waiter asks for a token.
     assert token_call_count(env) == 0
     assert "notify" not in seen
-    assert sent == []
 
 
 def test_wait_without_merged_is_a_usage_error(rota: Call, env: Env) -> None:
@@ -2498,7 +2493,7 @@ def test_wait_pr_exits_63_when_the_head_is_behind(
 
 @pytest.mark.usefixtures("pr_session", "fast_pr_wait")
 def test_wait_pr_records_needs_user_and_sends_nothing(
-    rota: Call, env: Env, reviews: FakeReview, sent: list[dict[str, object]]
+    rota: Call, env: Env, reviews: FakeReview
 ) -> None:
     add_token_script(env)
     waiting = pr_review(labels=("needs-user",))
@@ -2506,7 +2501,6 @@ def test_wait_pr_records_needs_user_and_sends_nothing(
     code, data = rota("wait", "--pr", URL, "--merged")
     assert code == 0, data
     assert data["notified"] == ["user_wait"]
-    assert sent == []
 
 
 @pytest.mark.usefixtures("pr_session")
@@ -2577,7 +2571,6 @@ def test_wait_pr_passes_its_options_and_the_target_to_the_waiter(
     rota: Call,
     env: Env,
     monkeypatch: pytest.MonkeyPatch,
-    sent: list[dict[str, object]],
     value: str,
     options: tuple[str, ...],
     interval: int,
@@ -2622,7 +2615,6 @@ def test_wait_pr_passes_its_options_and_the_target_to_the_waiter(
     assert callable(seen["token"])
     assert token_call_count(env) == 0
     assert "notify" not in seen
-    assert sent == []
 
 
 @pytest.mark.usefixtures("pr_session")
@@ -3007,7 +2999,7 @@ def test_watch_refuses_a_bad_interval(rota: Call, value: str) -> None:
     assert_error(rota("watch", "--interval", value), USAGE, "usage")
 
 
-# notifications
+# Phone notifications were retired (ADR 0051)
 
 TOPIC = "zq7Kx9mP2vLw4RtY8nBcHs3D"
 
@@ -3026,123 +3018,22 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> object:
     assert calls == []
 
 
-def write_notify_config(env: Env, mode: int = 0o600, method: str = "ntfy") -> None:
-    text = f'[notify]\nmethod = "{method}"\n'
-    if method == "ntfy":
-        text += f'topic = "{TOPIC}"\n'
-    path = config.config_path(env.rota_home)
-    write(path, text)
-    path.chmod(mode)
-
-
-@pytest.fixture
-def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
-    calls: list[dict[str, object]] = []
-
-    def fake(event: str, **kwargs: object) -> notify.Outcome:
-        calls.append({"event": event, **kwargs})
-        return notify.Outcome.SENT
-
-    monkeypatch.setattr(notify, "send", fake)
-    return calls
-
-
-def assert_notified(
-    call: dict[str, object], env: Env, event: str, *, task_id: str = TASK
-) -> None:
-    assert call["event"] == event
-    assert call["target"] == TARGET
-    assert call["task_id"] == task_id
-    assert call["rota_home"] == env.rota_home
-    assert call["home"] == env.home
-    assert isinstance(call["settings"], config.Config)
-    now = call["now"]
-    assert now.tzinfo is not None
-    assert call.get("dedup", True) is True
-    assert "transport" not in call
-
-
 @pytest.mark.usefixtures("target")
-@pytest.mark.parametrize(
-    ("scenario", "code", "event"),
-    [
-        ("blocked", 30, "blocked"),
-        ("usage_limit", 40, "quota"),
-        ("success", 0, None),
-        ("partial", 10, None),
-        ("report_missing", 20, None),
-        ("out_of_scope", 20, None),
-    ],
-)
-def test_run_notifies_only_when_it_moves_to_blocked(
-    rota: Call,
-    env: Env,
-    monkeypatch: pytest.MonkeyPatch,
-    sent: list[dict[str, object]],
-    scenario: str,
-    code: int,
-    event: str | None,
+@pytest.mark.parametrize(("scenario", "code"), [("blocked", 30), ("usage_limit", 40)])
+def test_a_run_that_moves_to_blocked_sends_nothing(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch, scenario: str, code: int
 ) -> None:
+    # no_network fails the test if anything reaches urlopen.
     reserve(rota, env)
     monkeypatch.setenv("ROTA_FAKE_SCENARIO", scenario)
     result = rota("run", TASK)
     assert result[0] == code, result
-    if event is None:
-        assert sent == []
-    else:
-        assert len(sent) == 1
-        assert_notified(sent[0], env, event)
-        assert state_of(env) is TaskState.BLOCKED
-
-
-@pytest.mark.usefixtures("target")
-@pytest.mark.parametrize("scenario", ["blocked", "usage_limit"])
-def test_a_failing_notification_does_not_change_the_run(
-    rota: Call,
-    env: Env,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    scenario: str,
-) -> None:
-    write_notify_config(env)
-    calls: list[str] = []
-
-    def failed(event: str, **kwargs: object) -> None:
-        calls.append(event)
-        raise RuntimeError(f"cannot reach https://ntfy.sh/{TOPIC}")
-
-    monkeypatch.setattr(notify, "send", failed)
-    reserve(rota, env)
-    monkeypatch.setenv("ROTA_FAKE_SCENARIO", scenario)
-    code, data = rota("run", TASK)
-    err = capsys.readouterr().err
-    assert len(calls) == 1
-    assert code == (30 if scenario == "blocked" else 40)
-    assert data["ok"] is True
-    assert data["state"] == "blocked"
     assert state_of(env) is TaskState.BLOCKED
-    assert TOPIC not in json.dumps(data)
-    assert TOPIC not in err
-    assert re.search("[가-힣]", err)
 
 
 @pytest.mark.usefixtures("target")
-def test_a_blocked_run_with_notifications_disabled_sends_nothing(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reserve(rota, env)
-    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "blocked")
-    code, data = rota("run", TASK)
-    assert code == 30, data
-    assert data["state"] == "blocked"
-
-
-@pytest.mark.usefixtures("target")
-def test_pr_notifies_a_user_check_and_reports_it(
-    rota: Call,
-    env: Env,
-    pr_calls: list[dict[str, object]],
-    sent: list[dict[str, object]],
+def test_pr_reports_a_user_check_without_sending(
+    rota: Call, env: Env, pr_calls: list[dict[str, object]]
 ) -> None:
     make_ready(rota, env)
     add_token_script(env)
@@ -3152,84 +3043,23 @@ def test_pr_notifies_a_user_check_and_reports_it(
     code, data = rota("pr", TASK)
     assert code == 0, data
     assert data["user_check"] is True
-    assert len(sent) == 1
-    assert_notified(sent[0], env, "needs_review")
 
 
 @pytest.mark.usefixtures("target")
-@pytest.mark.parametrize(
-    "report",
-    [
-        PullRequestReport(state=TaskState.PR_OPEN, pr_url=URL),
-        PullRequestReport(state=TaskState.CONFLICT, conflicts=("src/app.py",)),
-        PullRequestReport(state=TaskState.JUDGING, detail="G2 failed"),
-        PullRequestReport(state=TaskState.CONFLICT, user_check=True),
-    ],
-)
-def test_pr_does_not_notify_without_an_open_user_check(
-    rota: Call,
-    env: Env,
-    pr_calls: list[dict[str, object]],
-    sent: list[dict[str, object]],
-    report: PullRequestReport,
-) -> None:
-    make_ready(rota, env)
-    add_token_script(env)
-    pr_calls[0]["report"][0] = report
-    code, data = rota("pr", TASK)
-    assert code == (0 if report.state is TaskState.PR_OPEN else 20), data
-    assert data["user_check"] is report.user_check
-    assert sent == []
+def test_an_old_ntfy_config_is_refused_without_its_topic(rota: Call, env: Env) -> None:
+    path = config.config_path(env.rota_home)
+    write(path, f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n')
+    path.chmod(0o600)
+    result = rota("next", unchecked=True)
+    assert_error(result, USAGE, "refused")
+    assert TOPIC not in json.dumps(result[1], ensure_ascii=False)
 
 
 @pytest.mark.usefixtures("target")
-def test_a_failing_needs_review_notification_does_not_change_the_pr(
-    rota: Call,
-    env: Env,
-    pr_calls: list[dict[str, object]],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    write_notify_config(env)
-    make_ready(rota, env)
-    add_token_script(env)
-    pr_calls[0]["report"][0] = PullRequestReport(
-        state=TaskState.PR_OPEN, pr_url=URL, user_check=True
-    )
-
-    calls: list[str] = []
-
-    def failed(event: str, **kwargs: object) -> None:
-        calls.append(event)
-        raise RuntimeError(f"{TOPIC} {TOKEN}")
-
-    monkeypatch.setattr(notify, "send", failed)
-    code, data = rota("pr", TASK)
-    err = capsys.readouterr().err
-    assert calls == ["needs_review"]
+def test_an_inert_notify_table_still_loads(rota: Call, env: Env) -> None:
+    write(config.config_path(env.rota_home), '[notify]\nmethod = "none"\n')
+    code, data = rota("next")
     assert code == 0, data
-    assert data["state"] == "pr_open"
-    assert data["pr_url"] == URL
-    assert data["user_check"] is True
-    assert state_of(env) is TaskState.READY
-    assert TOPIC not in err and TOKEN not in err
-    assert TOPIC not in json.dumps(data)
-
-
-@pytest.mark.usefixtures("target")
-def test_the_topic_is_removed_from_command_output(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write_notify_config(env)
-
-    def failed(*args: object, **kwargs: object) -> None:
-        raise RuntimeError(f"leaked {TOPIC} here")
-
-    monkeypatch.setattr(scheduler, "next_reservations", failed)
-    result = rota("next")
-    assert_error(result, INTERNAL, "internal")
-    assert TOPIC not in json.dumps(result[1])
-    assert "leaked [REDACTED] here" in str(result[1]["message"])
 
 
 @pytest.mark.usefixtures("target")
@@ -3254,108 +3084,17 @@ def test_pr_issues_the_token_through_credentials(
     assert pr_calls[1]["token"] == "fake-issued-token"
 
 
-# rota notify test
-
-
-class FakeUrlopen:
-    def __init__(self, error: Exception | None = None) -> None:
-        self.requests: list[tuple[urllib.request.Request, float]] = []
-        self.error = error
-
-    def __call__(self, request: urllib.request.Request, timeout: float) -> object:
-        self.requests.append((request, timeout))
-        if self.error is not None:
-            raise self.error
-        return io.BytesIO(b"{}")
-
-
-def notify_test(
-    rota: Call, monkeypatch: pytest.MonkeyPatch, fake: FakeUrlopen
-) -> tuple[int, dict[str, object]]:
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
-    return rota("notify", "test")
-
-
-def test_notify_test_sends_without_deduplication_or_a_hub(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write_notify_config(env)
-    monkeypatch.delenv("ROTA_HUB")
-    fake = FakeUrlopen()
-    first = notify_test(rota, monkeypatch, fake)
-    second = notify_test(rota, monkeypatch, fake)
-    assert first == (0, {"ok": True, "result": "sent"})
-    assert second == (0, {"ok": True, "result": "sent"})
-    assert len(fake.requests) == 2
-    request, timeout = fake.requests[0]
-    assert request.full_url == "https://ntfy.sh/" + TOPIC
-    assert request.get_method() == "POST"
-    assert request.data == b"rota test"
-    assert timeout == 5
-    assert not config.notify_state_path(env.rota_home).exists()
-    assert not config.state_db_path(env.rota_home).exists()
-
-
-def test_notify_test_ignores_rota_target(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write_notify_config(env)
-    monkeypatch.setenv("ROTA_TARGET", TARGET)
-    fake = FakeUrlopen()
-    assert notify_test(rota, monkeypatch, fake) == (0, {"ok": True, "result": "sent"})
-    assert fake.requests[0][0].data == b"rota test"
+# rota notify and rota daily are gone (ADR 0051)
 
 
 @pytest.mark.parametrize(
-    ("setup", "result"),
-    [
-        ("missing", "disabled"),
-        ("none", "disabled"),
-        ("open", "refused_permissions"),
-        ("failing", "failed"),
-    ],
+    "args",
+    [("notify",), ("notify", "test"), ("daily", "--report", "2026-12-08"), ("daily",)],
 )
-def test_notify_test_reports_why_nothing_was_sent(
-    rota: Call,
-    env: Env,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    setup: str,
-    result: str,
+def test_the_retired_commands_are_usage_errors(
+    rota: Call, args: tuple[str, ...]
 ) -> None:
-    if setup == "none":
-        write_notify_config(env, method="none")
-    elif setup == "open":
-        write_notify_config(env, 0o644)
-    elif setup == "failing":
-        write_notify_config(env)
-    error = OSError(f"POST https://ntfy.sh/{TOPIC} failed")
-    fake = FakeUrlopen(error if setup == "failing" else None)
-    code, data = notify_test(rota, monkeypatch, fake)
-    err = capsys.readouterr().err
-    assert code == 20, data
-    assert set(data) == {"ok", "error", "result", "message"}
-    assert data["ok"] is False
-    assert data["error"] == result
-    assert data["result"] == result
-    assert re.search("[가-힣]", str(data["message"]))
-    assert TOPIC not in json.dumps(data)
-    assert TOPIC not in err
-    assert len(fake.requests) == (1 if setup == "failing" else 0)
-    assert not config.notify_state_path(env.rota_home).exists()
-
-
-def test_notify_test_with_a_bad_config_is_refused(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write(config.config_path(env.rota_home), '[notify]\nmethod = "ntfy"\n')
-    result = notify_test(rota, monkeypatch, FakeUrlopen())
-    assert_error(result, USAGE, "refused")
-
-
-@pytest.mark.parametrize("args", [("notify",), ("notify", "nosuch")])
-def test_notify_needs_the_test_subcommand(rota: Call, args: tuple[str, ...]) -> None:
-    assert_error(rota(*args), USAGE, "usage")
+    assert_error(rota(*args, unchecked=True), USAGE, "usage")
 
 
 # rota open and rota watch --panels (M13)
@@ -3505,12 +3244,6 @@ def fake_current(
 def fake_start(monkeypatch: pytest.MonkeyPatch, value: object = None) -> Recorder:
     recorder = Recorder(value)
     monkeypatch.setattr(cli_module, "_start_selfcheck", recorder)
-    return recorder
-
-
-def fake_send(monkeypatch: pytest.MonkeyPatch) -> Recorder:
-    recorder = Recorder(notify.Outcome.SENT)
-    monkeypatch.setattr(notify, "send", recorder)
     return recorder
 
 
@@ -3673,14 +3406,12 @@ def test_open_pauses_dispatch_without_a_record_and_sends_nothing(
     rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_current(monkeypatch, CurrentCheck("no_record", None, None))
-    sent = fake_send(monkeypatch)
     code, data = rota("open", TARGET)
     assert code == 0, data
     assert data["warnings"] == [NO_RECORD_WARNING]
     assert pause_rows(env) == [("agent_unverified", "claude=no_record")]
     open_options(terminals)["exists"] = True
     rota("open", TARGET)
-    assert sent == []
     assert pause_rows(env) == [("agent_unverified", "claude=no_record")]
 
 
@@ -3689,7 +3420,6 @@ def test_open_records_the_mismatch_reason_in_the_pause(
     rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_current(monkeypatch, CurrentCheck("error", "state", None))
-    fake_send(monkeypatch)
     rota("open", TARGET)
     assert pause_rows(env) == [("agent_unverified", "claude=error:state")]
 
@@ -3699,7 +3429,6 @@ def test_open_lifts_the_pause_when_the_version_is_verified(
     rota: Call, env: Env, terminals: list[FakeTerminal], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_current(monkeypatch, CurrentCheck("mismatch", "path", "2.1.319"))
-    fake_send(monkeypatch)
     rota("open", TARGET)
     assert pause_rows(env) == [("agent_unverified", "claude=mismatch:path")]
     fake_current(monkeypatch)
@@ -4351,17 +4080,6 @@ def test_an_error_inside_doctor_exits_70_and_keeps_the_report(
 
 
 @pytest.mark.usefixtures("target")
-def test_doctor_output_is_redacted(
-    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    write(env.rota_home / "config", f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n')
-    fake_doctor(monkeypatch, DoctorReport(paused=(TOPIC,)))
-    code, data = rota("doctor")
-    assert code == 0, data
-    assert TOPIC not in json.dumps(data)
-
-
-@pytest.mark.usefixtures("target")
 def test_doctor_refreshes_todo_only_after_a_kill(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4462,6 +4180,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
         "network": "ok",
         "agent_versions": "fail",
         "agent_latest": "ok",
+        "notify_config": "ok",
     }
     details = {check["item"]: check["detail"] for check in data["checks"]}  # type: ignore[attr-defined]
     assert details["agent_latest"] == "claude=no_record"
@@ -4834,26 +4553,6 @@ def test_open_adds_the_pane_warning_after_the_others(
     warnings = data["warnings"]
     assert isinstance(warnings, list) and len(warnings) == 2
     assert warnings[1] == "기존 세션의 메인 창 상태: pane_dead"
-
-
-@pytest.mark.usefixtures("openable")
-def test_open_output_is_redacted(
-    rota: Call,
-    env: Env,
-    terminals: Terminals,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write(
-        env.rota_home / "config",
-        f'[agents]\nclaude = "{CLAUDE_BIN}"\n'
-        f'[notify]\nmethod = "ntfy"\ntopic = "{TOPIC}"\n',
-    )
-    fake_current(monkeypatch, CurrentCheck("mismatch", TOPIC, "2.1.319"))
-    fake_send(monkeypatch)
-    code, data = rota("open", TARGET)
-    assert code == 0, data
-    assert TOPIC not in json.dumps(data, ensure_ascii=False)
-    assert data["warnings"]
 
 
 # [gate] timeout_min
@@ -5280,13 +4979,11 @@ def test_selfcheck_pauses_on_an_unverified_version_and_sends_nothing(
 ) -> None:
     fake_run_claude(monkeypatch)
     fake_current(monkeypatch, CurrentCheck("mismatch", "version", "2.1.319"))
-    sent = fake_send(monkeypatch)
     code, data = rota("selfcheck")
     assert code == 0, data
     assert data["paused"] == ["agent_unverified"]
     assert pause_rows(env) == [("agent_unverified", "claude=mismatch:version")]
     rota("selfcheck")
-    assert sent == []
 
 
 @pytest.mark.usefixtures("selfcheckable")
@@ -5294,7 +4991,6 @@ def test_selfcheck_lifts_the_pause_after_bootstrap(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_run_claude(monkeypatch)
-    fake_send(monkeypatch)
     fake_current(monkeypatch, CurrentCheck("no_record", None, None))
     assert rota("selfcheck")[1]["paused"] == ["agent_unverified"]
     fake_current(monkeypatch)
@@ -5306,7 +5002,6 @@ def test_selfcheck_without_agent_paths_pauses_without_checking(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_run_claude(monkeypatch)
-    sent = fake_send(monkeypatch)
     current = fake_current(monkeypatch)
     code, data = rota("selfcheck")
     assert code == 0, data
@@ -5314,7 +5009,6 @@ def test_selfcheck_without_agent_paths_pauses_without_checking(
     assert data["current"] == {"claude": not_configured}
     assert current == []
     assert pause_rows(env) == [("agent_unverified", "claude=error:not_configured")]
-    assert sent == []
 
 
 def test_selfcheck_needs_the_hub(rota: Call, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5370,7 +5064,6 @@ def test_a_switch_lifts_the_pause(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_run_claude(monkeypatch)
-    fake_send(monkeypatch)
     fake_current(monkeypatch, CurrentCheck("mismatch", "path", "2.1.319"))
     rota("selfcheck")
     fake_current(monkeypatch)

@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Sequence
 from contextlib import closing, nullcontext
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rota import (
@@ -30,7 +30,6 @@ from rota import (
     hooks,
     launcher,
     lifecycle,
-    notify,
     plans,
     prflow,
     render,
@@ -188,11 +187,7 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--merged", action="store_true")
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
-    commands.add_parser("daily").add_argument("--report", required=True)
     commands.add_parser("next")
-    commands.add_parser("notify").add_subparsers(
-        dest="notify_command", required=True
-    ).add_parser("test")
     commands.add_parser("status").add_argument("--human", action="store_true")
     watch_parser = commands.add_parser("watch")
     watch_parser.add_argument("--interval", type=_positive_int, default=2)
@@ -401,37 +396,6 @@ def _load_spec(paths: config.TargetPaths, task_id: str) -> taskfile.TaskSpec:
         raise taskfile.TaskFileError(str(exc)) from exc
 
 
-def _send_notification(
-    event: str,
-    *,
-    settings: config.Config,
-    rota_home: Path,
-    home: Path,
-    secrets: list[str],
-    target: str = "",
-    task_id: str = "",
-    dedup: bool = True,
-) -> notify.Outcome:
-    try:
-        return notify.send(
-            event,
-            settings=settings,
-            rota_home=rota_home,
-            home=home,
-            now=datetime.now(UTC),
-            target=target,
-            task_id=task_id,
-            dedup=dedup,
-        )
-    except Exception as exc:
-        try:
-            message = credentials.redact_secrets(f"알림 전송 실패: {exc}", secrets)
-            print(" ".join(message.splitlines()), file=sys.stderr)
-        except Exception:
-            pass
-        return notify.Outcome.FAILED
-
-
 def _refresh_target_plans(
     conn: sqlite3.Connection,
     rota_home: Path,
@@ -521,8 +485,6 @@ def _upgrade(
     rota_home, hub = _environment("upgrade", require_hub=True)
     assert hub is not None
     settings = config.load_config(rota_home)
-    if settings.notify_topic:
-        secrets.append(settings.notify_topic)
     hub_path = hub.resolve()
     targets = config.load_targets(hub / "targets.toml")
     target = next(
@@ -582,60 +544,6 @@ def _upgrade(
     return upgrade.EXIT_CODES[report.outcome], {
         "ok": report.outcome != upgrade.UpgradeOutcome.FAILED,
         **asdict(report),
-    }
-
-
-def _daily_report(
-    report_date: str, secrets: list[str]
-) -> tuple[int, dict[str, object]]:
-    target = os.environ.get("ROTA_TARGET", "")
-    try:
-        config.validate_target_name(target)
-    except config.TargetNameError:
-        return 64, {
-            "ok": False,
-            "error": "usage",
-            "message": "ROTA_TARGET에 유효한 대상 이름을 설정해야 합니다.",
-        }
-
-    try:
-        valid_date = date.fromisoformat(report_date).isoformat() == report_date
-    except ValueError:
-        valid_date = False
-    if not valid_date:
-        return 64, {
-            "ok": False,
-            "error": "invalid_date",
-            "message": "보고 날짜는 YYYY-MM-DD 형식의 실제 날짜여야 합니다.",
-        }
-
-    rota_home, _ = _environment("daily")
-    path = config.target_paths(rota_home, target).root / "reports" / f"{report_date}.md"
-    try:
-        info = path.lstat()
-    except OSError:
-        info = None
-    if info is None or not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-        return 64, {
-            "ok": False,
-            "error": "report_missing",
-            "message": "내용이 있는 일반 일일 보고 파일이 필요합니다.",
-        }
-
-    outcome = _send_notification(
-        "daily_report",
-        settings=config.load_config(rota_home),
-        rota_home=rota_home,
-        home=Path.home(),
-        secrets=secrets,
-        target=target,
-        task_id=report_date,
-    )
-    return 0, {
-        "ok": True,
-        "target": target,
-        "date": report_date,
-        "notified": outcome.value,
     }
 
 
@@ -699,9 +607,7 @@ def _handoff_done() -> tuple[int, dict[str, object]]:
     return 0, {"ok": True, "target": target, "at": at}
 
 
-def _fulltest(
-    args: argparse.Namespace, secrets: list[str]
-) -> tuple[int, dict[str, object]]:
+def _fulltest(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
     """Run rota fulltest for one target or, with --all, for every target."""
     rota_home, hub = _environment("fulltest", require_hub=True)
     assert hub is not None
@@ -718,8 +624,6 @@ def _fulltest(
             _check_target(name)
         targets = [_target(hub, name)]
     settings = config.load_config(rota_home)
-    if settings.notify_topic:
-        secrets.append(settings.notify_topic)
     reports: list[dict[str, object]] = []
     failed = False
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
@@ -782,9 +686,6 @@ def _track(
 
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
         if args.track_command == "sync":
-            settings = config.load_config(rota_home)
-            if settings.notify_topic:
-                secrets.append(settings.notify_topic)
             reports: list[dict[str, object]] = []
             for target in targets:
                 try:
@@ -1018,13 +919,11 @@ def _execute(
     if args.command == "track":
         return _track(args, secrets)
     if args.command == "fulltest":
-        return _fulltest(args, secrets)
+        return _fulltest(args)
     if args.command == "upgrade":
         return _upgrade(args, secrets)
     if args.command == "handoff":
         return _handoff_done()
-    if args.command == "daily":
-        return _daily_report(args.report, secrets)
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
     if args.command == "sandbox":
@@ -1105,8 +1004,6 @@ def _execute(
         target = _target(hub, args.name)
         paths = config.ensure_target(rota_home, target.name, target.github)
         settings = config.load_config(rota_home)
-        if settings.notify_topic:
-            secrets.append(settings.notify_topic)
         main_path = settings.claude_path
         if main_path is None:
             raise config.ConfigError("Claude Code path is not configured")
@@ -1230,31 +1127,6 @@ def _execute(
                 print(" ".join(f"세션 연결 실패: {exc}".splitlines()), file=sys.stderr)
                 return 70, {}
         return 0, {}
-    if args.command == "notify":
-        settings = config.load_config(rota_home)
-        if settings.notify_topic:
-            secrets.append(settings.notify_topic)
-        outcome = _send_notification(
-            "test",
-            settings=settings,
-            rota_home=rota_home,
-            home=home,
-            secrets=secrets,
-            dedup=False,
-        )
-        if outcome == notify.Outcome.SENT:
-            return 0, {"result": outcome.value}
-        messages = {
-            notify.Outcome.DISABLED: "알림이 비활성화되어 있습니다.",
-            notify.Outcome.REFUSED_PERMISSIONS: "설정 파일 권한을 600으로 제한하세요.",
-            notify.Outcome.FAILED: "시험 알림을 전송하지 못했습니다.",
-        }
-        return 20, {
-            "ok": False,
-            "error": outcome.value,
-            "result": outcome.value,
-            "message": messages[outcome],
-        }
     if args.command == "target":
         assert hub is not None
         target = config.add_target(
@@ -1400,8 +1272,6 @@ def _command(
             target = _target(hub, task.target)
 
     settings = config.load_config(rota_home)
-    if settings.notify_topic:
-        secrets.append(settings.notify_topic)
     if command == "selfcheck":
         assert hub is not None
         now = datetime.now(UTC)
@@ -1585,16 +1455,6 @@ def _command(
             on_started=lambda: _refresh_todos(conn, rota_home, secrets),
         )
         state = lifecycle.settle_run(conn, task_id)
-        if state == TaskState.BLOCKED and result.status in {"BLOCKED_QUOTA", "BLOCKED"}:
-            _send_notification(
-                "quota" if result.status == "BLOCKED_QUOTA" else "blocked",
-                settings=settings,
-                rota_home=rota_home,
-                home=home,
-                secrets=secrets,
-                target=task.target,
-                task_id=task_id,
-            )
         code = {
             "DONE": 0,
             "PARTIAL": 10,
@@ -1660,16 +1520,6 @@ def _command(
             resolution=args.resolution,
             timeout_sec=settings.gate_timeout_min * 60,
         )
-        if report.state == TaskState.PR_OPEN and report.user_check:
-            _send_notification(
-                "needs_review",
-                settings=settings,
-                rota_home=rota_home,
-                home=home,
-                secrets=secrets,
-                target=task.target,
-                task_id=task_id,
-            )
         return (0 if report.state == TaskState.PR_OPEN else 20), {
             "task_id": task_id,
             **asdict(report),

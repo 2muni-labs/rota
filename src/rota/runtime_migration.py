@@ -316,19 +316,6 @@ def _prepare_files(move: _Move) -> dict[Path, tuple[bytes, int]]:
                     lambda text: _task_input(text, move),
                 )
     prepare(
-        config.notify_state_path(move.source),
-        Path("notify.json"),
-        lambda text: _json_edit(
-            text,
-            lambda data: {
-                _replace_prefix(
-                    key, f"{move.old_target}|", f"{move.new_target}|"
-                ): value
-                for key, value in data.items()
-            },
-        ),
-    )
-    prepare(
         move.source / "agents.json",
         Path("agents.json"),
         lambda text: _json_edit(

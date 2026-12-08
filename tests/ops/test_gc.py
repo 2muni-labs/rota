@@ -286,11 +286,55 @@ def test_other_files_are_never_touched(
         touch(paths.tasks / "a.md"),
         touch(paths.logs / "subagents.log"),
         touch(rota_home / "hooks.log"),
-        touch(rota_home / "notify.json"),
     ]
     run(conn, rota_home)
     assert all(path.exists() for path in kept)
     assert store.get_task(conn, "a") is not None
+
+
+# notify.json of the retired notifications (ADR 0051)
+
+
+def test_a_leftover_notify_state_is_removed_without_any_target(
+    conn: sqlite3.Connection, rota_home: Path, no_git: list[str]
+) -> None:
+    state = touch(rota_home / "notify.json")
+    report = collect(conn, targets={}, rota_home=rota_home, now=NOW)
+    assert report.removed_files == ("notify.json",)
+    assert not state.exists()
+    assert report.errors == ()
+    again = collect(conn, targets={}, rota_home=rota_home, now=NOW)
+    assert again.removed_files == ()
+    assert again.errors == ()
+
+
+def test_a_dry_run_lists_the_notify_state_and_keeps_it(
+    conn: sqlite3.Connection, rota_home: Path, no_git: list[str]
+) -> None:
+    state = touch(rota_home / "notify.json")
+    report = run(conn, rota_home, dry_run=True)
+    assert "notify.json" in report.removed_files
+    assert state.exists()
+
+
+def test_a_notify_state_is_removed_next_to_expired_task_files(
+    conn: sqlite3.Connection, rota_home: Path, no_git: list[str]
+) -> None:
+    state = touch(rota_home / "notify.json")
+    report = run(conn, rota_home)
+    assert "notify.json" in report.removed_files
+    assert not state.exists()
+
+
+def test_a_notify_state_that_is_a_link_is_left(
+    conn: sqlite3.Connection, rota_home: Path, no_git: list[str], tmp_path: Path
+) -> None:
+    outside = touch(tmp_path / "outside.json")
+    rota_home.mkdir(parents=True, exist_ok=True)
+    (rota_home / "notify.json").symlink_to(outside)
+    report = run(conn, rota_home)
+    assert "notify.json" not in report.removed_files
+    assert outside.exists()
 
 
 def test_a_directory_with_a_matching_name_is_left(
