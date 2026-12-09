@@ -19,7 +19,9 @@ LABELS: Final = (
     "rota.fulltest",
     "rota.upgrade",
     "rota.resume",
+    "rota.workspace",
 )
+WORKSPACE_LABEL: Final = "rota.workspace"
 LAUNCHCTL: Final = "/bin/launchctl"
 PLUTIL: Final = "/usr/bin/plutil"
 
@@ -34,6 +36,7 @@ class ServiceReport:
     ok: bool
     done: tuple[str, ...] = ()
     failed: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -92,6 +95,8 @@ def agent_plist(
             arguments = [str(rota), "upgrade", "--resume-only"]
             schedule = {"StartInterval": 60}
             uv = None
+        case "rota.workspace":
+            raise NotImplementedError
         case _:
             raise ValueError(f"Unknown agent label: {label}")
     environment = {
@@ -146,6 +151,7 @@ def install(
     uid: int,
     uv: Path | None = None,
     custom_rota_home: bool = False,
+    workspace: bool = False,
     run: Runner = run_command,
 ) -> ServiceReport:
     agents = home / "Library" / "LaunchAgents"
@@ -188,6 +194,11 @@ def install(
             )
         done.append(label)
     return ServiceReport(ok=True, done=tuple(done))
+
+
+def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
+    """Stop the workspace server so that launchd starts it again (KeepAlive)."""
+    raise NotImplementedError
 
 
 def uninstall(*, home: Path, uid: int, run: Runner = run_command) -> ServiceReport:

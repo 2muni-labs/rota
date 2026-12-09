@@ -15,6 +15,7 @@ from rota.service import (
     agent_path,
     agent_plist,
     install,
+    restart_workspace,
     restore,
     run_command,
     uninstall,
@@ -84,6 +85,8 @@ def agents(home: Path) -> Path:
 def run_install(
     fake: FakeRun, home: Path, rota_home: Path, **kwargs: object
 ) -> ServiceReport:
+    # Every agent, the workspace server included, unless a test says otherwise.
+    kwargs.setdefault("workspace", True)
     return install(
         rota=ROTA,
         tmux=TMUX,
@@ -119,16 +122,20 @@ def test_a_uv_beside_tmux_is_not_repeated() -> None:
     )
 
 
-def test_every_plist_but_resume_carries_the_uv_directory() -> None:
+NO_UV = ("rota.resume", "rota.workspace")
+
+
+def test_every_plist_but_resume_and_workspace_carries_the_uv_directory() -> None:
     for label in LABELS:
-        if label == "rota.resume":
+        if label in NO_UV:
             continue
         environment = plist(label, uv=UV)["EnvironmentVariables"]
         assert environment["PATH"] == agent_path(rota=ROTA, tmux=TMUX, uv=UV)
 
 
-def test_the_resume_agent_never_carries_uv() -> None:
-    environment = plist("rota.resume", uv=UV)["EnvironmentVariables"]
+@pytest.mark.parametrize("label", NO_UV)
+def test_the_resume_and_workspace_agents_never_carry_uv(label: str) -> None:
+    environment = plist(label, uv=UV)["EnvironmentVariables"]
     assert environment == {
         "ROTA_HUB": str(HUB),
         "PATH": agent_path(rota=ROTA, tmux=TMUX),
@@ -143,7 +150,7 @@ def test_install_writes_the_uv_directory_into_every_plist(
         with (agents(home) / f"{label}.plist").open("rb") as stream:
             value = plistlib.load(stream)
         path = value["EnvironmentVariables"]["PATH"].split(":")
-        assert ("/opt/uv/bin" in path) is (label != "rota.resume")
+        assert ("/opt/uv/bin" in path) is (label not in NO_UV)
 
 
 def test_the_path_keeps_the_first_of_a_repeated_directory() -> None:
@@ -184,7 +191,9 @@ def test_the_labels_match_the_design() -> None:
         "rota.fulltest",
         "rota.upgrade",
         "rota.resume",
+        "rota.workspace",
     )
+    assert service.WORKSPACE_LABEL == "rota.workspace"
 
 
 @pytest.mark.parametrize(
@@ -197,6 +206,7 @@ def test_the_labels_match_the_design() -> None:
         ("rota.fulltest", ["fulltest", "--all"]),
         ("rota.upgrade", ["upgrade", "--auto"]),
         ("rota.resume", ["upgrade", "--resume-only"]),
+        ("rota.workspace", ["workspace", "serve"]),
     ],
 )
 def test_each_agent_runs_the_absolute_rota(label: str, arguments: list[str]) -> None:
@@ -273,6 +283,26 @@ def test_the_resume_agent_runs_every_minute_and_not_at_load() -> None:
 def test_the_fulltest_agent_runs_once_a_day_and_not_at_load() -> None:
     assert schedule_keys(plist("rota.fulltest")) == {
         "StartCalendarInterval": {"Hour": 3, "Minute": 0}
+    }
+
+
+def test_the_workspace_agent_runs_at_load_and_again_after_a_failure() -> None:
+    # Measured on macOS 15.8.3: with SuccessfulExit false, launchd starts a new
+    # process about 10 s after a signal or a non-zero exit, and none after 0.
+    assert schedule_keys(plist("rota.workspace")) == {
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+    }
+
+
+def test_the_workspace_agent_passes_a_custom_rota_home() -> None:
+    environment = plist("rota.workspace", custom_rota_home=True, uv=UV)[
+        "EnvironmentVariables"
+    ]
+    assert environment == {
+        "ROTA_HUB": str(HUB),
+        "ROTA_HOME": "/home/u/.rota",
+        "PATH": agent_path(rota=ROTA, tmux=TMUX),
     }
 
 
@@ -442,6 +472,140 @@ def test_the_report_holds_no_command_output(
     assert "private" not in str(run_install(fake, home, rota_home))
 
 
+# install without the workspace server
+
+
+WITHOUT = tuple(label for label in LABELS if label != "rota.workspace")
+
+
+@pytest.mark.parametrize("kwargs", [{"workspace": False}, {}])
+def test_install_skips_the_workspace_agent_without_its_config(
+    fake: FakeRun, home: Path, rota_home: Path, kwargs: dict[str, object]
+) -> None:
+    # {} leaves workspace at the default, which is False.
+    report = install(
+        rota=ROTA,
+        tmux=TMUX,
+        hub=HUB,
+        home=home,
+        rota_home=rota_home,
+        uid=UID,
+        run=fake,
+        **kwargs,  # type: ignore[arg-type]
+    )
+    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=("rota.workspace",))
+    assert fake.steps() == [
+        *(
+            (step, label)
+            for label in WITHOUT
+            for step in ("bootout", "lint", "bootstrap")
+        ),
+        ("bootout", "rota.workspace"),
+    ]
+    assert fake.calls[-1] == [
+        "/bin/launchctl",
+        "bootout",
+        f"gui/{UID}/rota.workspace",
+    ]
+    assert sorted(path.name for path in agents(home).iterdir()) == sorted(
+        f"{label}.plist" for label in WITHOUT
+    )
+
+
+def test_install_without_the_config_removes_an_earlier_workspace_agent(
+    fake: FakeRun, home: Path, rota_home: Path
+) -> None:
+    run_install(fake, home, rota_home)
+    assert (agents(home) / "rota.workspace.plist").exists()
+    other = agents(home) / "other.plist"
+    other.write_bytes(b"other")
+    fake.calls.clear()
+    report = run_install(fake, home, rota_home, workspace=False)
+    assert report.skipped == ("rota.workspace",)
+    assert "rota.workspace" not in report.done
+    assert not (agents(home) / "rota.workspace.plist").exists()
+    assert other.read_bytes() == b"other"
+    assert fake.steps()[-1] == ("bootout", "rota.workspace")
+
+
+def test_a_workspace_agent_that_is_not_loaded_is_still_skipped(
+    fake: FakeRun, home: Path, rota_home: Path
+) -> None:
+    fake.codes[("bootout", "rota.workspace")] = 3
+    report = run_install(fake, home, rota_home, workspace=False)
+    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=("rota.workspace",))
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"), [(5, "exit=5"), (OSError("private"), "OSError")]
+)
+def test_a_failed_workspace_bootout_stops_and_keeps_its_plist(
+    fake: FakeRun, home: Path, rota_home: Path, code: int | Exception, reason: str
+) -> None:
+    run_install(fake, home, rota_home)
+    fake.calls.clear()
+    fake.codes[("bootout", "rota.workspace")] = code
+    report = run_install(fake, home, rota_home, workspace=False)
+    assert report == ServiceReport(
+        ok=False,
+        done=WITHOUT,
+        failed=(f"rota.workspace bootout {reason}",),
+    )
+    assert (agents(home) / "rota.workspace.plist").exists()
+
+
+def test_install_with_the_config_loads_the_workspace_agent_last(
+    fake: FakeRun, home: Path, rota_home: Path
+) -> None:
+    report = run_install(fake, home, rota_home, workspace=True)
+    assert report == ServiceReport(ok=True, done=LABELS)
+    assert fake.steps()[-3:] == [
+        ("bootout", "rota.workspace"),
+        ("lint", "rota.workspace"),
+        ("bootstrap", "rota.workspace"),
+    ]
+    value = plistlib.loads(fake.plist_at_bootstrap["rota.workspace"])
+    assert value == agent_plist(
+        "rota.workspace", rota=ROTA, tmux=TMUX, hub=HUB, rota_home=rota_home
+    )
+
+
+# restart_workspace
+
+
+def test_restart_workspace_sends_term_to_the_agent(fake: FakeRun) -> None:
+    assert restart_workspace(uid=UID, run=fake) == "restarted"
+    assert fake.calls == [
+        ["/bin/launchctl", "kill", "TERM", f"gui/{UID}/rota.workspace"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("code", "result"),
+    [
+        (0, "restarted"),
+        (113, "not_loaded"),
+        (3, "failed"),
+        (1, "failed"),
+        (OSError("private"), "failed"),
+        (subprocess.TimeoutExpired(["launchctl"], 30), "failed"),
+    ],
+)
+def test_restart_workspace_reads_the_measured_exit_codes(
+    fake: FakeRun, code: int | Exception, result: str
+) -> None:
+    fake.codes["kill"] = code
+    assert restart_workspace(uid=UID, run=fake) == result
+    assert len(fake.calls) == 1
+
+
+def test_restart_workspace_never_uses_kickstart(fake: FakeRun) -> None:
+    for code in (0, 113, 5):
+        fake.codes["kill"] = code
+        restart_workspace(uid=UID, run=fake)
+    assert all(argv[1] == "kill" for argv in fake.calls)
+
+
 # uninstall
 
 
@@ -480,6 +644,7 @@ def test_uninstall_keeps_a_plist_it_could_not_unload_and_continues(
             "rota.fulltest",
             "rota.upgrade",
             "rota.resume",
+            "rota.workspace",
         ),
         failed=("rota.session bootout exit=5",),
     )

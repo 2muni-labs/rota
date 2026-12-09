@@ -2,6 +2,7 @@
 # ruff: noqa: F811 - fixtures imported from test_cli are used as parameters
 
 import importlib.metadata
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -161,6 +162,7 @@ def test_the_output_is_the_report_and_the_exit_code_follows_the_outcome(
         resumed=("sample",),
         stale=("other",),
         stuck=("third",),
+        workspace_restart="restarted",
     )
     result = rota("upgrade", unchecked=code != 0)
     assert result == (
@@ -179,8 +181,28 @@ def test_the_output_is_the_report_and_the_exit_code_follows_the_outcome(
             "resumed": ["sample"],
             "stale": ["other"],
             "stuck": ["third"],
+            "workspace_restart": "restarted",
         },
     )
+
+
+def test_upgrade_passes_the_user_id(rota: Call, env: Env, captured: Captured) -> None:
+    write_targets(env)
+    code, data = rota("upgrade")
+    assert code == 0, data
+    [call] = captured.calls
+    assert call["env"].uid == os.getuid()
+
+
+def test_resume_only_passes_the_user_id(
+    rota: Call, env: Env, captured: Captured, resumed: Captured
+) -> None:
+    write_targets(env)
+    code, data = rota("upgrade", "--resume-only")
+    assert code == 0, data
+    [call] = resumed.calls
+    assert call["env"].uid == os.getuid()
+    assert captured.calls == []
 
 
 @pytest.mark.parametrize(
@@ -428,6 +450,7 @@ def test_resume_only_outputs_its_report(
             "resumed": ["sample"],
             "stale": ["other"],
             "stuck": ["third"],
+            "workspace_restart": None,
         },
     )
 

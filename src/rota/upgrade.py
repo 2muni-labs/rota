@@ -84,6 +84,7 @@ class UpgradeReport:
     resumed: tuple[str, ...] = ()
     stale: tuple[str, ...] = ()
     stuck: tuple[str, ...] = ()
+    workspace_restart: str | None = None
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -103,6 +104,7 @@ class UpgradeEnv:
     now: Callable[[], datetime]
     targets: tuple[str, ...] = ()
     tmux: Path | None = None
+    uid: int | None = None
 
 
 def parse_etime(text: str) -> timedelta:

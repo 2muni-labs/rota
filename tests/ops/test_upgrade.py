@@ -37,6 +37,7 @@ from rota.upgrade import (
     backup_state,
     candidate,
     parse_tag,
+    run_resume_only,
     run_upgrade,
 )
 
@@ -161,12 +162,17 @@ class FakeRunner:
     timeout_install: set[str] = field(default_factory=set)
     broken: dict[str, str] = field(default_factory=dict)
     migrate: dict[str, int] = field(default_factory=dict)
+    launchctl: int | Exception = 0
 
     def __call__(
         self, args: Sequence[str], *, timeout: float, input: str | None = None
     ) -> subprocess.CompletedProcess[str]:
         args = list(args)
         self.calls.append(Call(args=args, timeout=timeout, input=input))
+        if args[0] == "/bin/launchctl":
+            if isinstance(self.launchctl, Exception):
+                raise self.launchctl
+            return subprocess.CompletedProcess(args, self.launchctl, "", "kill-said")
         if args[0] == str(UV):
             version = args[-1].rsplit("@v", 1)[1]
             if version in self.timeout_install:
@@ -244,6 +250,7 @@ class World:
     clock: Clock
     uv: Path | None = UV
     rota: Path | None = ROTA
+    uid: int | None = None
 
     def env(self) -> UpgradeEnv:
         return UpgradeEnv(
@@ -255,6 +262,7 @@ class World:
             run=self.runner,
             release=self.releases,
             now=self.clock,
+            uid=self.uid,
         )
 
     def run(
@@ -1029,3 +1037,148 @@ def test_the_lock_is_released_after_a_run(world: World) -> None:
     world.run()
     with (world.rota_home / "upgrade.lock").open("a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+# Workspace server restart (m-ws-service)
+
+KILL = ["/bin/launchctl", "kill", "TERM", "gui/501/rota.workspace"]
+
+
+def kills(world: World) -> list[Call]:
+    return [call for call in world.runner.calls if call.args[0] == "/bin/launchctl"]
+
+
+def test_an_install_restarts_the_workspace_server_last(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    report = world.run()
+    assert (report.outcome, report.workspace_restart) == (
+        UpgradeOutcome.INSTALLED,
+        "restarted",
+    )
+    assert kills(world) == [Call(KILL, 30, None)]
+    # After the post-install checks, which run the new rota.
+    assert world.runner.calls[-1] == Call(KILL, 30, None)
+    assert EXIT_CODES[report.outcome] == 0
+
+
+def test_a_rollback_restarts_the_workspace_server_too(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.runner.broken[NEW] = "versions"
+    world.uid = 501
+    report = world.run()
+    assert (report.outcome, report.reason, report.workspace_restart) == (
+        UpgradeOutcome.ROLLED_BACK,
+        "check_versions",
+        "restarted",
+    )
+    assert kills(world) == [Call(KILL, 30, None)]
+    assert world.runner.calls[-1] == Call(KILL, 30, None)
+    assert EXIT_CODES[report.outcome] == 20
+
+
+@pytest.mark.parametrize(
+    ("result", "restart"),
+    [
+        (113, "not_loaded"),
+        (5, "failed"),
+        (OSError("kill-said"), "failed"),
+        (subprocess.TimeoutExpired(KILL, 30), "failed"),
+    ],
+)
+def test_a_restart_result_never_changes_the_outcome(
+    world: World, result: int | Exception, restart: str
+) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    world.runner.launchctl = result
+    report = world.run()
+    assert report == UpgradeReport(
+        outcome=UpgradeOutcome.INSTALLED,
+        previous=OLD,
+        started_at=NOW.isoformat(),
+        tag="v0.27.0",
+        backup=report.backup,
+        hub_updated=True,
+        workspace_restart=restart,
+    )
+    assert world.pauses() == []
+    assert world.record()["installed_at"] == NOW.isoformat()
+    assert "kill-said" not in json.dumps(dataclasses.asdict(report))
+
+
+def test_the_record_keeps_the_restart_in_the_last_report_only(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    world.run()
+    record = world.record()
+    assert record["last"]["workspace_restart"] == "restarted"
+    assert set(record) == {"last", "installed_at", "tags"}
+
+
+def test_without_a_uid_nothing_is_restarted(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    report = world.run()
+    assert report.outcome == UpgradeOutcome.INSTALLED
+    assert report.workspace_restart is None
+    assert kills(world) == []
+
+
+def test_no_restart_when_nothing_is_installed(world: World) -> None:
+    world.uid = 501
+    report = world.run()
+    assert report.outcome == UpgradeOutcome.NONE
+    assert report.workspace_restart is None
+    assert kills(world) == []
+
+
+def test_no_restart_when_refused(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.releases.answers["v0.27.0"] = None
+    world.uid = 501
+    report = world.run()
+    assert (report.outcome, report.reason) == (UpgradeOutcome.REFUSED, "no_release")
+    assert report.workspace_restart is None
+    assert kills(world) == []
+
+
+def test_no_restart_when_busy_or_dry_run(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    report = world.run(dry_run=True)
+    assert report.outcome == UpgradeOutcome.READY
+    add_task(world.conn, "m-a", TaskState.REVIEWING)
+    busy = world.run()
+    assert busy.outcome == UpgradeOutcome.BUSY
+    assert (report.workspace_restart, busy.workspace_restart) == (None, None)
+    assert kills(world) == []
+
+
+def test_no_restart_when_disabled_or_failed(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    disabled = world.run(enabled=False)
+    assert disabled.outcome == UpgradeOutcome.DISABLED
+    world.uv = None
+    failed = world.run()
+    assert (failed.outcome, failed.reason) == (UpgradeOutcome.FAILED, "uv_missing")
+    assert (disabled.workspace_restart, failed.workspace_restart) == (None, None)
+    assert kills(world) == []
+
+
+def test_a_failed_rollback_does_not_restart(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.runner.fail_install.update({NEW, OLD})
+    world.uid = 501
+    report = world.run()
+    assert report.outcome == UpgradeOutcome.FAILED
+    assert report.workspace_restart is None
+    assert kills(world) == []
+
+
+def test_resume_only_never_restarts(world: World) -> None:
+    world.uid = 501
+    report = run_resume_only(world.conn, world.env(), enabled=True)
+    assert report.outcome == UpgradeOutcome.NONE
+    assert report.workspace_restart is None
+    assert kills(world) == []
