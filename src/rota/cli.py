@@ -218,6 +218,9 @@ def _parser() -> argparse.ArgumentParser:
         .add_parser("run")
     )
     sandbox_run.add_argument("--dir")
+    commands.add_parser("workspace").add_subparsers(
+        dest="workspace_command", required=True
+    ).add_parser("serve")
     sandbox_run.add_argument("argv", nargs=argparse.REMAINDER)
     track = commands.add_parser("track").add_subparsers(
         dest="track_command", required=True
@@ -889,6 +892,11 @@ def _roadmap(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
         return 64, data
 
 
+def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
+    """Exec python -m rota.workspace with the [workspace] settings (4.15)."""
+    raise NotImplementedError
+
+
 def _execute(
     args: argparse.Namespace, secrets: list[str]
 ) -> tuple[int, dict[str, object]]:
@@ -920,6 +928,9 @@ def _execute(
             return 0, show.show_task(conn, task, paths)
     if args.command == "track":
         return _track(args, secrets)
+    if args.command == "workspace":
+        rota_home, _ = _environment(args.command)
+        return _workspace_serve(rota_home)
     if args.command == "fulltest":
         return _fulltest(args)
     if args.command == "upgrade":

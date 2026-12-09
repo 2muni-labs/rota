@@ -115,6 +115,18 @@ OBSOLETE_CONFIG_KEYS: tuple[str, ...] = (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceConfig:
+    """The [workspace] table: what rota workspace serve passes to the server."""
+
+    address: str
+    host: str
+    port: int
+    cert_file: Path
+    key_file: Path
+    allow_list: Path
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Config:
     """Contents of ~/.rota/config."""
 
@@ -133,6 +145,7 @@ class Config:
     selfcheck_min_age_days: int = SELFCHECK_MIN_AGE_DEFAULT_DAYS
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
+    workspace: WorkspaceConfig | None = None
 
 
 def _absolute_path(value: object) -> Path:
@@ -534,6 +547,11 @@ def add_target(
     return target
 
 
+def _workspace_config(value: object, home: Path) -> WorkspaceConfig:
+    """Validate the [workspace] table (technical design 4.15)."""
+    raise NotImplementedError
+
+
 def _positive_integer(value: object) -> int:
     if type(value) is not int or value <= 0:
         raise ConfigError("Expected a positive integer")
@@ -558,6 +576,7 @@ def load_config(home: Path) -> Config:
             "upgrade",
             "main",
             "merge",
+            "workspace",
         },
     )
     # Removed settings still accept their only remaining value.
@@ -663,4 +682,7 @@ def load_config(home: Path) -> Config:
         selfcheck_min_age_days=selfcheck_min_age_days,
         selfcheck_hold=tuple(selfcheck_hold),
         upgrade_auto=upgrade_auto,
+        workspace=(
+            _workspace_config(data["workspace"], home) if "workspace" in data else None
+        ),
     )
