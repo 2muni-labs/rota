@@ -19,7 +19,9 @@ LABELS: Final = (
     "rota.fulltest",
     "rota.upgrade",
     "rota.resume",
+    "rota.workspace",
 )
+WORKSPACE_LABEL: Final = "rota.workspace"
 LAUNCHCTL: Final = "/bin/launchctl"
 PLUTIL: Final = "/usr/bin/plutil"
 
@@ -34,6 +36,7 @@ class ServiceReport:
     ok: bool
     done: tuple[str, ...] = ()
     failed: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -92,6 +95,10 @@ def agent_plist(
             arguments = [str(rota), "upgrade", "--resume-only"]
             schedule = {"StartInterval": 60}
             uv = None
+        case "rota.workspace":
+            arguments = [str(rota), "workspace", "serve"]
+            schedule = {"RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}}
+            uv = None
         case _:
             raise ValueError(f"Unknown agent label: {label}")
     environment = {
@@ -146,21 +153,30 @@ def install(
     uid: int,
     uv: Path | None = None,
     custom_rota_home: bool = False,
+    workspace: bool = False,
     run: Runner = run_command,
 ) -> ServiceReport:
     agents = home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True, exist_ok=True)
     (rota_home / "service").mkdir(parents=True, exist_ok=True)
     done: list[str] = []
+    skipped: list[str] = []
     for label in LABELS:
         failure = _command_failure(
             [LAUNCHCTL, "bootout", f"gui/{uid}/{label}"], run=run, accepted=(0, 3)
         )
         if failure is not None:
             return ServiceReport(
-                ok=False, done=tuple(done), failed=(f"{label} bootout {failure}",)
+                ok=False,
+                done=tuple(done),
+                skipped=tuple(skipped),
+                failed=(f"{label} bootout {failure}",),
             )
         path = agents / f"{label}.plist"
+        if label == WORKSPACE_LABEL and not workspace:
+            path.unlink(missing_ok=True)
+            skipped.append(label)
+            continue
         _write_plist(
             path,
             agent_plist(
@@ -177,17 +193,46 @@ def install(
         if failure is not None:
             path.unlink(missing_ok=True)
             return ServiceReport(
-                ok=False, done=tuple(done), failed=(f"{label} lint {failure}",)
+                ok=False,
+                done=tuple(done),
+                skipped=tuple(skipped),
+                failed=(f"{label} lint {failure}",),
             )
         failure = _command_failure(
             [LAUNCHCTL, "bootstrap", f"gui/{uid}", str(path)], run=run
         )
         if failure is not None:
             return ServiceReport(
-                ok=False, done=tuple(done), failed=(f"{label} bootstrap {failure}",)
+                ok=False,
+                done=tuple(done),
+                skipped=tuple(skipped),
+                failed=(f"{label} bootstrap {failure}",),
             )
         done.append(label)
-    return ServiceReport(ok=True, done=tuple(done))
+    return ServiceReport(ok=True, done=tuple(done), skipped=tuple(skipped))
+
+
+def workspace_kill_argv(uid: int) -> list[str]:
+    """The launchctl command that stops the workspace agent so KeepAlive restarts it."""
+    return [LAUNCHCTL, "kill", "TERM", f"gui/{uid}/{WORKSPACE_LABEL}"]
+
+
+def workspace_restart_status(returncode: int) -> str:
+    """Classify the exit code of workspace_kill_argv without keeping any output."""
+    if returncode == 0:
+        return "restarted"
+    if returncode == 113:
+        return "not_loaded"
+    return "failed"
+
+
+def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
+    """Stop the workspace server so that launchd starts it again (KeepAlive)."""
+    try:
+        result = run(workspace_kill_argv(uid))
+    except OSError, subprocess.SubprocessError:
+        return "failed"
+    return workspace_restart_status(result.returncode)
 
 
 def uninstall(*, home: Path, uid: int, run: Runner = run_command) -> ServiceReport:

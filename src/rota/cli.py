@@ -534,6 +534,7 @@ def _upgrade(
         now=now,
         targets=tuple(sorted(targets)),
         tmux=_find_executable("tmux"),
+        uid=os.getuid(),
     )
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
         if args.resume_only:
@@ -1029,6 +1030,7 @@ def _execute(
             ok = report.ok
         elif args.service_command == "install":
             assert hub is not None
+            workspace = config.load_config(rota_home).workspace is not None
             report = service.install(
                 rota=_which_absolute("rota"),
                 tmux=_which_absolute("tmux"),
@@ -1038,6 +1040,7 @@ def _execute(
                 rota_home=rota_home,
                 uid=os.getuid(),
                 custom_rota_home=rota_home != config.rota_home({}),
+                workspace=workspace,
             )
             ok = report.ok
         else:

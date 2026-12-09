@@ -4420,6 +4420,7 @@ def test_service_install_hands_over_absolute_paths(
         "ok": True,
         "done": list(service.LABELS),
         "failed": [],
+        "skipped": [],
     }
     assert services.calls == [
         (
@@ -4434,10 +4435,71 @@ def test_service_install_hands_over_absolute_paths(
                 "rota_home": env.rota_home,
                 "uid": os.getuid(),
                 "custom_rota_home": True,
+                "workspace": False,
             },
         )
     ]
     assert not config.state_db_path(env.rota_home).exists()
+
+
+SERVICE_WORKSPACE = """
+[workspace]
+address = "100.101.102.103"
+host = "mac.tail1234.ts.net"
+port = 9443
+cert_file = "/etc/rota/ws.crt"
+key_file = "/etc/rota/ws.key"
+allow_list = "/var/rota/devices.json"
+"""
+
+
+def write_service_config(env: Env, body: str) -> None:
+    path = config.config_path(env.rota_home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def test_service_install_loads_the_workspace_agent_when_configured(
+    rota: Call, env: Env, services: Services
+) -> None:
+    write_service_config(env, SERVICE_WORKSPACE)
+    services.install = ServiceReport(
+        ok=True, done=service.LABELS[:-1], skipped=(service.WORKSPACE_LABEL,)
+    )
+    code, data = rota("service", "install")
+    assert code == 0, data
+    assert services.calls[0][2]["workspace"] is True
+    assert data["skipped"] == [service.WORKSPACE_LABEL]
+
+
+def test_service_install_with_a_bad_workspace_table_is_refused(
+    rota: Call, env: Env, services: Services
+) -> None:
+    write_service_config(env, "[workspace]\nport = 0\n")
+    assert_error(rota("service", "install", unchecked=True), USAGE, "refused")
+    assert services.calls == []
+
+
+def test_service_install_without_the_workspace_table_skips_it(
+    rota: Call, env: Env, services: Services
+) -> None:
+    # A config file without [workspace] is not a workspace config.
+    write_service_config(env, "[upgrade]\nauto = false\n")
+    code, data = rota("service", "install")
+    assert code == 0, data
+    assert services.calls[0][2]["workspace"] is False
+
+
+@pytest.mark.usefixtures("target")
+def test_service_uninstall_and_restore_never_read_the_config(
+    rota: Call, env: Env, services: Services
+) -> None:
+    write_service_config(env, "[workspace]\nport = 0\n")
+    code, data = rota("service", "uninstall")
+    assert code == 0, data
+    code, data = rota("service", "restore")
+    assert code == 0, data
+    assert [name for name, _, _ in services.calls] == ["uninstall", "restore"]
 
 
 @pytest.mark.parametrize("found", [None, "uv"])
