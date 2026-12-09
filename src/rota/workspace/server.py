@@ -30,6 +30,7 @@ MAX_REQUEST_HEAD = 16384
 REQUEST_TIMEOUT = 10.0
 HELLO_TIMEOUT = 10.0
 CLOSE_TIMEOUT = 5.0
+WRITE_TIMEOUT = 10.0
 MAX_ERROR_MESSAGE = 512
 CLOSE_POLICY = 1008
 LIMITS = websocket.Limits(
@@ -169,9 +170,21 @@ class Client:
         self._writer = writer
         # Set by Server.handle: runs once the server has sent a close frame.
         self._on_closing: Callable[[], None] | None = None
+        self._ended = False
+
+    @property
+    def ended(self) -> bool:
+        """True once the server has finished with this connection."""
+        return self._ended
+
+    def end(self) -> None:
+        """Mark the connection finished: later calls do nothing."""
+        self._ended = True
 
     def flush(self) -> None:
         """Hand the bytes the connection has queued to the transport."""
+        if self._ended:
+            return
         data = self._connection.data_to_send()
         if data:
             self._writer.write(data)
@@ -180,7 +193,7 @@ class Client:
         return self._writer.transport.get_write_buffer_size() > LIMITS.max_send_queue
 
     def send(self, message: Mapping[str, object]) -> None:
-        if self._connection.state != "open":
+        if self._ended or self._connection.state != "open":
             return
         if self._transport_full():
             self.close(websocket.CLOSE_SEND_QUEUE)
@@ -194,7 +207,7 @@ class Client:
         self.flush()
 
     def send_binary(self, data: bytes) -> None:
-        if self._connection.state != "open":
+        if self._ended or self._connection.state != "open":
             return
         if self._transport_full():
             self.close(websocket.CLOSE_SEND_QUEUE)
@@ -207,7 +220,7 @@ class Client:
         self.flush()
 
     def close(self, code: int, reason: str = "") -> None:
-        if self._connection.state != "open":
+        if self._ended or self._connection.state != "open":
             return
         self._connection.close(code, reason)
         self.flush()
@@ -457,6 +470,20 @@ def http_response(
     return raw if head else raw + body
 
 
+async def send_response(
+    writer: asyncio.StreamWriter, data: bytes, *, timeout: float
+) -> bool:
+    """Write an HTTP response; abort the connection if it is not read in time."""
+    writer.write(data)
+    try:
+        async with asyncio.timeout(timeout):
+            await writer.drain()
+    except TimeoutError:
+        writer.transport.abort()
+        return False
+    return True
+
+
 class Server:
     def __init__(
         self,
@@ -469,6 +496,7 @@ class Server:
         request_timeout: float = REQUEST_TIMEOUT,
         hello_timeout: float = HELLO_TIMEOUT,
         close_timeout: float = CLOSE_TIMEOUT,
+        write_timeout: float = WRITE_TIMEOUT,
         recheck_seconds: float = auth.RECHECK_SECONDS,
     ) -> None:
         self.origin = origin
@@ -479,6 +507,7 @@ class Server:
         self.request_timeout = request_timeout
         self.hello_timeout = hello_timeout
         self.close_timeout = close_timeout
+        self.write_timeout = write_timeout
         self.recheck_seconds = recheck_seconds
         self._clients: dict[int, Client] = {}
         self._generation = itertools.count(1)
@@ -514,12 +543,13 @@ class Server:
     ) -> None:
         """Answer with a short fixed plain-text body; nothing of the request."""
         body = (http.HTTPStatus(status).phrase + "\n").encode("ascii")
-        writer.write(
+        await send_response(
+            writer,
             http_response(
                 status, content_type=PLAIN_TEXT, body=body, head=head, extra=extra
-            )
+            ),
+            timeout=self.write_timeout,
         )
-        await writer.drain()
 
     async def _read_head(self, reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
         """The request head through the blank line, and the bytes after it."""
@@ -589,15 +619,16 @@ class Server:
         except OSError:
             await self._respond(writer, 404, head=head)
             return
-        writer.write(
+        await send_response(
+            writer,
             http_response(
                 200,
                 content_type=CONTENT_TYPES[file.suffix],
                 body=body,
                 head=head,
-            )
+            ),
+            timeout=self.write_timeout,
         )
-        await writer.drain()
 
     async def _websocket(
         self,
@@ -658,6 +689,7 @@ class Server:
         finally:
             for timer in timers:
                 timer.cancel()
+            client.end()
             del self._clients[conn_gen]
             if said_hello:
                 self.app.on_close(client)

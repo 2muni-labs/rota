@@ -1999,3 +1999,209 @@ def test_the_server_starts_no_process() -> None:
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert not imported & {"subprocess", "os", "pty", "urllib.request", "http.client"}
+
+
+# --- bounded HTTP writes and finished connections (m-ws-server-late, #921) ---
+
+
+class StuckTransport:
+    def __init__(self) -> None:
+        self.aborted = 0
+
+    def abort(self) -> None:
+        self.aborted += 1
+
+
+class StuckWriter:
+    """A writer whose drain waits until released, or raises `error`."""
+
+    def __init__(self, *, stuck: bool = True, error: Exception | None = None) -> None:
+        self.data = bytearray()
+        self.transport = StuckTransport()
+        self.stuck = stuck
+        self.error = error
+
+    def write(self, data: bytes) -> None:
+        self.data += data
+
+    async def drain(self) -> None:
+        if self.error is not None:
+            raise self.error
+        if self.stuck:
+            await asyncio.Event().wait()
+
+
+def test_write_timeout_default() -> None:
+    assert server.WRITE_TIMEOUT == 10.0
+
+
+def test_send_response_aborts_a_reader_that_never_reads() -> None:
+    writer = StuckWriter()
+
+    async def main() -> bool:
+        return await server.send_response(writer, b"answer", timeout=0.05)  # type: ignore[arg-type]
+
+    assert asyncio.run(main()) is False
+    assert bytes(writer.data) == b"answer"
+    assert writer.transport.aborted == 1
+
+
+def test_send_response_returns_true_once_drained() -> None:
+    writer = StuckWriter(stuck=False)
+
+    async def main() -> bool:
+        return await server.send_response(writer, b"answer", timeout=0.05)  # type: ignore[arg-type]
+
+    assert asyncio.run(main()) is True
+    assert bytes(writer.data) == b"answer"
+    assert writer.transport.aborted == 0
+
+
+def test_send_response_leaves_other_errors_to_the_caller() -> None:
+    writer = StuckWriter(error=ConnectionResetError("gone"))
+
+    async def main() -> bool:
+        return await server.send_response(writer, b"answer", timeout=0.05)  # type: ignore[arg-type]
+
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(main())
+    assert writer.transport.aborted == 0
+
+
+def test_http_responses_go_through_send_response_with_the_write_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = server.send_response
+    seen: list[tuple[int, float]] = []
+
+    async def spy(writer: asyncio.StreamWriter, data: bytes, *, timeout: float) -> bool:
+        seen.append((int(data.split(b" ", 2)[1]), timeout))
+        return await real(writer, data, timeout=timeout)
+
+    monkeypatch.setattr(server, "send_response", spy)
+
+    async def scenario(h: Harness) -> None:
+        status, _, body = await h.http(GET)
+        assert (status, body) == (200, b"<h1>ok</h1>\n")
+        status, _, _ = await h.http(b"GET /missing.html HTTP/1.1\r\nHost: h\r\n\r\n")
+        assert status == 404
+        status, _, _ = await h.http(b"POST / HTTP/1.1\r\nHost: h\r\n\r\n")
+        assert status == 405
+        status, _, _ = await h.http(b"BAD\r\n\r\n")
+        assert status == 400
+
+    run(tmp_path, scenario, write_timeout=0.7)
+    assert seen == [(200, 0.7), (404, 0.7), (405, 0.7), (400, 0.7)]
+
+
+def test_a_static_file_nobody_reads_ends_the_connection(tmp_path: Path) -> None:
+    root = tmp_path / "big"
+    root.mkdir()
+    (root / "index.html").write_bytes(b"x" * (8 << 20))
+
+    async def scenario(h: Harness) -> None:
+        reader, writer = await h.open()
+        writer.write(GET)
+        await writer.drain()
+        # Never read: the server must give up after write_timeout.
+        await until(lambda: h.tasks[0].done())
+        assert h.tasks[0].exception() is None
+        writer.transport.abort()
+
+    run(tmp_path, scenario, static_root=root, write_timeout=0.3)
+
+
+def make_bare_client() -> tuple[Client, FakeWriter, ws.Connection, list[int]]:
+    writer = FakeWriter()
+    connection = ws.Connection(server.LIMITS)
+    client = Client(7, DEVICE, "100.64.0.9", connection, writer)  # type: ignore[arg-type]
+    hooks: list[int] = []
+    client._on_closing = lambda: hooks.append(1)
+    return client, writer, connection, hooks
+
+
+def test_a_new_client_has_not_ended() -> None:
+    client, _, _, _ = make_bare_client()
+    assert client.ended is False
+
+
+def test_end_marks_the_client_ended_and_may_repeat() -> None:
+    client, writer, connection, hooks = make_bare_client()
+    client.end()
+    client.end()
+    assert client.ended is True
+    assert connection.state == "open"
+    assert bytes(writer.data) == b""
+    assert hooks == []
+
+
+def test_an_ended_client_ignores_every_late_call() -> None:
+    client, writer, connection, hooks = make_bare_client()
+    connection.send_text("queued before the end")
+    client.end()
+    client.flush()
+    client.send({"type": "error"})
+    client.send_binary(b"late")
+    client.close(1000, "late")
+    assert bytes(writer.data) == b""
+    assert connection.state == "open"
+    assert hooks == []
+
+
+def test_a_full_transport_after_the_end_closes_nothing() -> None:
+    client, writer, connection, hooks = make_bare_client()
+    writer.transport.buffered = server.LIMITS.max_send_queue + 1
+    client.end()
+    client.send({"type": "error"})
+    assert connection.state == "open"
+    assert hooks == []
+
+
+def test_a_live_client_still_closes_through_its_hook() -> None:
+    client, writer, connection, hooks = make_bare_client()
+    client.close(1000, "bye")
+    assert hooks == [1]
+    assert connection.state != "open"
+    assert writer.frames()[0][1] == ws.Opcode.CLOSE
+
+
+@dataclass
+class KeepingApp(RecordingApp):
+    kept: list[Client] = field(default_factory=list)
+    ended_at_close: list[bool] = field(default_factory=list)
+
+    def on_hello(self, client: Client, hello: Hello) -> Welcome:
+        self.kept.append(client)
+        return super().on_hello(client, hello)
+
+    def on_close(self, client: Client) -> None:
+        self.ended_at_close.append(client.ended)
+        super().on_close(client)
+
+
+@pytest.mark.parametrize("how", ["drop", "close"])
+def test_a_finished_connection_ends_its_client_before_on_close(
+    tmp_path: Path, how: str
+) -> None:
+    async def scenario(h: Harness) -> None:
+        client = await h.ws()
+        await greet(client)
+        [kept] = app.kept
+        assert kept.ended is False
+        if how == "drop":
+            client.drop()
+        else:
+            await client.send(client_frame(ws.Opcode.CLOSE, close_payload(1000)))
+            assert await client.recv_close() == 1000
+        await until(lambda: app.closed == [1])
+        assert app.ended_at_close == [True]
+        assert kept.ended is True
+        # Late calls from the application do nothing and raise nothing.
+        kept.send({"type": "error"})
+        kept.send_binary(b"late")
+        kept.close(1000, "late")
+        kept.flush()
+        assert h.server.connections == {}
+
+    app = KeepingApp()
+    run(tmp_path, scenario, app=app)
