@@ -30,6 +30,7 @@ MAX_REQUEST_HEAD = 16384
 REQUEST_TIMEOUT = 10.0
 HELLO_TIMEOUT = 10.0
 CLOSE_TIMEOUT = 5.0
+WRITE_TIMEOUT = 10.0
 MAX_ERROR_MESSAGE = 512
 CLOSE_POLICY = 1008
 LIMITS = websocket.Limits(
@@ -169,6 +170,15 @@ class Client:
         self._writer = writer
         # Set by Server.handle: runs once the server has sent a close frame.
         self._on_closing: Callable[[], None] | None = None
+
+    @property
+    def ended(self) -> bool:
+        """True once the server has finished with this connection."""
+        raise NotImplementedError
+
+    def end(self) -> None:
+        """Mark the connection finished: later calls do nothing."""
+        raise NotImplementedError
 
     def flush(self) -> None:
         """Hand the bytes the connection has queued to the transport."""
@@ -457,6 +467,13 @@ def http_response(
     return raw if head else raw + body
 
 
+async def send_response(
+    writer: asyncio.StreamWriter, data: bytes, *, timeout: float
+) -> bool:
+    """Write an HTTP response; abort the connection if it is not read in time."""
+    raise NotImplementedError
+
+
 class Server:
     def __init__(
         self,
@@ -469,6 +486,7 @@ class Server:
         request_timeout: float = REQUEST_TIMEOUT,
         hello_timeout: float = HELLO_TIMEOUT,
         close_timeout: float = CLOSE_TIMEOUT,
+        write_timeout: float = WRITE_TIMEOUT,
         recheck_seconds: float = auth.RECHECK_SECONDS,
     ) -> None:
         self.origin = origin
@@ -479,6 +497,7 @@ class Server:
         self.request_timeout = request_timeout
         self.hello_timeout = hello_timeout
         self.close_timeout = close_timeout
+        self.write_timeout = write_timeout
         self.recheck_seconds = recheck_seconds
         self._clients: dict[int, Client] = {}
         self._generation = itertools.count(1)
