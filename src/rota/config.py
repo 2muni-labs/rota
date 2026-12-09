@@ -1,5 +1,6 @@
 """ROTA_HOME paths, target registration and the ~/.rota/config file."""
 
+import ipaddress
 import json
 import os
 import re
@@ -17,6 +18,14 @@ GATE_TIMEOUT_DEFAULT_MIN = 30
 GATE_TIMEOUT_MAX_MIN = 120
 SELFCHECK_MIN_AGE_DEFAULT_DAYS = 3
 SELFCHECK_MIN_AGE_MAX_DAYS = 90
+WORKSPACE_DEFAULT_PORT = 8443
+# The Tailscale address ranges. The pipeline never imports rota.workspace, so
+# the server keeps its own copy of these (auth.TAILSCALE_NETWORKS).
+_TAILSCALE_NETWORKS = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+_HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class ConfigError(Exception):
@@ -115,6 +124,18 @@ OBSOLETE_CONFIG_KEYS: tuple[str, ...] = (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceConfig:
+    """The [workspace] table: what rota workspace serve passes to the server."""
+
+    address: str
+    host: str
+    port: int
+    cert_file: Path
+    key_file: Path
+    allow_list: Path
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Config:
     """Contents of ~/.rota/config."""
 
@@ -133,6 +154,7 @@ class Config:
     selfcheck_min_age_days: int = SELFCHECK_MIN_AGE_DEFAULT_DAYS
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
+    workspace: WorkspaceConfig | None = None
 
 
 def _absolute_path(value: object) -> Path:
@@ -534,6 +556,63 @@ def add_target(
     return target
 
 
+def _workspace_config(value: object, home: Path) -> WorkspaceConfig:
+    """Validate the [workspace] table (technical design 4.15)."""
+    table = _table(
+        value, {"address", "host", "port", "cert_file", "key_file", "allow_list"}
+    )
+    for key in ("address", "host", "cert_file", "key_file"):
+        if key not in table:
+            raise ConfigError(f"[workspace] {key} is required")
+    address = table["address"]
+    try:
+        if not isinstance(address, str):
+            raise ValueError
+        ip = ipaddress.ip_address(address)
+        if getattr(ip, "scope_id", None) is not None or not any(
+            ip in network for network in _TAILSCALE_NETWORKS
+        ):
+            raise ValueError
+    except ValueError:
+        raise ConfigError("[workspace] address must be a Tailscale address") from None
+    host = table["host"]
+    labels = host.split(".") if isinstance(host, str) else []
+    if (
+        not isinstance(host, str)
+        or not host.isascii()
+        or len(host) > 253
+        or len(labels) < 2
+        or any(_HOST_LABEL.fullmatch(label) is None for label in labels)
+    ):
+        raise ConfigError("[workspace] host must be a lowercase MagicDNS name")
+    port = table.get("port", WORKSPACE_DEFAULT_PORT)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ConfigError("[workspace] port must be an integer from 1 to 65535")
+    paths: dict[str, Path] = {}
+    for key in ("cert_file", "key_file"):
+        try:
+            paths[key] = _absolute_path(table[key])
+        except ConfigError:
+            raise ConfigError(f"[workspace] {key} must be an absolute path") from None
+    if "allow_list" in table:
+        try:
+            allow_list = _absolute_path(table["allow_list"])
+        except ConfigError:
+            raise ConfigError(
+                "[workspace] allow_list must be an absolute path"
+            ) from None
+    else:
+        allow_list = home / "workspace" / "devices.json"
+    return WorkspaceConfig(
+        address=str(ip),
+        host=host,
+        port=port,
+        cert_file=paths["cert_file"],
+        key_file=paths["key_file"],
+        allow_list=allow_list,
+    )
+
+
 def _positive_integer(value: object) -> int:
     if type(value) is not int or value <= 0:
         raise ConfigError("Expected a positive integer")
@@ -558,6 +637,7 @@ def load_config(home: Path) -> Config:
             "upgrade",
             "main",
             "merge",
+            "workspace",
         },
     )
     # Removed settings still accept their only remaining value.
@@ -663,4 +743,7 @@ def load_config(home: Path) -> Config:
         selfcheck_min_age_days=selfcheck_min_age_days,
         selfcheck_hold=tuple(selfcheck_hold),
         upgrade_auto=upgrade_auto,
+        workspace=(
+            _workspace_config(data["workspace"], home) if "workspace" in data else None
+        ),
     )
