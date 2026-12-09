@@ -5,11 +5,19 @@ import sqlite3
 import time
 from collections.abc import Callable
 
+PAGE_SIZE = 500
+
 
 def read_events(
-    conn: sqlite3.Connection, *, since: int, target: str | None
+    conn: sqlite3.Connection,
+    *,
+    since: int,
+    target: str | None,
+    limit: int | None = None,
 ) -> list[dict[str, object]]:
     """Return transitions and waits after since in id order, filtered by target."""
+    if limit is not None:
+        raise NotImplementedError
     event_target = "CASE WHEN e.kind IS NULL THEN t.target ELSE e.target END"
     query = f"""SELECT e.id, COALESCE(e.kind, 'transition'), e.task_id,
                       {event_target}, e.session_id, e.from_state, e.to_state,
