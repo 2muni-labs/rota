@@ -132,8 +132,15 @@ def test_the_scanner_ignores_other_imports(source: str) -> None:
 
 
 def test_pipeline_modules_never_import_workspace_code() -> None:
-    modules = sorted(PIPELINE.rglob("*.py"))
+    # The workspace package lives under src/rota/workspace (ADR 0055); the rest
+    # of src/rota is the pipeline.
+    modules = sorted(
+        path
+        for path in PIPELINE.rglob("*.py")
+        if PIPELINE / WORKSPACE not in path.parents
+    )
     assert PIPELINE / "cli.py" in modules
+    assert PIPELINE / WORKSPACE / "__init__.py" not in modules
     found = {}
     for path in modules:
         relative = path.relative_to(PIPELINE.parent).with_suffix("")

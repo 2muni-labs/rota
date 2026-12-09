@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VENDOR = ROOT / "workspace" / "client" / "vendor"
+VENDOR = ROOT / "src" / "rota" / "workspace" / "client" / "vendor"
 
 
 def records() -> list[Path]:
