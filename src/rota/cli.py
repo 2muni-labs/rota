@@ -894,7 +894,35 @@ def _roadmap(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
 
 def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
     """Exec python -m rota.workspace with the [workspace] settings (4.15)."""
-    raise NotImplementedError
+    workspace = config.load_config(rota_home).workspace
+    if workspace is None:
+        raise config.ConfigError("[workspace] 설정이 없습니다")
+    argv = [
+        sys.executable,
+        "-m",
+        "rota.workspace",
+        "--address",
+        workspace.address,
+        "--port",
+        str(workspace.port),
+        "--host",
+        workspace.host,
+        "--cert-file",
+        str(workspace.cert_file),
+        "--key-file",
+        str(workspace.key_file),
+        "--allow-list",
+        str(workspace.allow_list),
+    ]
+    try:
+        os.execv(sys.executable, argv)
+    except OSError as exc:
+        return 70, {
+            "ok": False,
+            "error": "internal",
+            "message": f"작업공간 서버를 실행하지 못했습니다: {exc.strerror}",
+        }
+    return 0, {}
 
 
 def _execute(
