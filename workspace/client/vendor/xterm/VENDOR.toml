@@ -1,0 +1,17 @@
+# Vendored xterm.js (security design ch. 6, ADR 0053). Shared and safety path:
+# only the main agent changes these files, in a pull request of their own.
+# Files are copied byte for byte from the npm tarball; package/ prefix dropped.
+
+name = "@xterm/xterm"
+version = "6.0.0"
+license = "MIT"
+tarball = "https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz"
+# dist.integrity from the npm registry, checked against the downloaded tarball.
+integrity = "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg=="
+imported = "2026-12-09"
+
+# sha512 (hex) of each vendored file; tests/workspace/test_vendor.py checks them.
+[files]
+"LICENSE" = { from = "package/LICENSE", sha512 = "c7622323eb5eb75589e131cc1156d839f953c7e2b478614b4f3520da92279d6c15d0a43df6ece63a15ec5d8b5ccebffa637820ae58cb0d01bd0d0732621fa206" }
+"xterm.css" = { from = "package/css/xterm.css", sha512 = "cf53598cf599479e4a6fc37fb67507d595328654c02e61ba568f775897738e8dff1ba36c5367ef7f50f21ca5c27d6b850c5a990c6f6ef407b231c2888e818447" }
+"xterm.mjs" = { from = "package/lib/xterm.mjs", sha512 = "2d5c4e179c8cc9a60a27f6902790f2726f2b21a148572ca2c7b81e34aa00c8b1e3809534d3e4428b4f8c1a11d266ced1ecd024bd09a14690e39e5f3d2b2be4b0" }
