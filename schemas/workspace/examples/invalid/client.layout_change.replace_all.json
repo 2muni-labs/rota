@@ -1,0 +1,15 @@
+{
+  "type": "layout_change",
+  "target": "rota",
+  "base_version": 41,
+  "request_id": "r-1",
+  "changes": [
+    {
+      "op": "replace",
+      "canvas": {
+        "version": 41,
+        "panels": {}
+      }
+    }
+  ]
+}

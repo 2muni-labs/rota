@@ -1,0 +1,20 @@
+{
+  "type": "layout_change",
+  "target": "rota",
+  "base_version": 41,
+  "request_id": "r-2",
+  "changes": [
+    {
+      "op": "add",
+      "panel_id": "p-99",
+      "kind": "log",
+      "ref": {
+        "target": "rota"
+      },
+      "x": 0,
+      "y": 0,
+      "w": 10,
+      "h": 10
+    }
+  ]
+}

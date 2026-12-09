@@ -1,0 +1,18 @@
+{
+  "type": "welcome",
+  "protocol": {
+    "major": 1,
+    "minor": 0
+  },
+  "conn_gen": 9,
+  "device": {
+    "name": "ipad",
+    "permission": "input"
+  },
+  "input_locked": false,
+  "events": {
+    "stream_gen": 2,
+    "mode": "replay",
+    "from_seq": 118
+  }
+}

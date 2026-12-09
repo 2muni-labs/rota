@@ -1,0 +1,1215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2muni-labs/rota/schemas/workspace/protocol.v1.json",
+  "title": "rota workspace protocol, major version 1",
+  "description": "JSON text messages between the workspace server and its clients (technical design 4.15, messages). A message is either a client message or a server message. Within major version 1 a minor version may add server message fields, event kinds and codes, and clients ignore what they do not know; the server rejects unknown client fields with bad_message. Terminal output travels in binary frames whose header is $defs/output_header.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/client"
+    },
+    {
+      "$ref": "#/$defs/server"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Server-issued opaque identifier. Clients compare it for equality only."
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Client-chosen idempotency key, unique within one connection generation."
+    },
+    "gen": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "A generation: grows by one, never reused within its scope."
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Byte position in one output generation of one session instance."
+    },
+    "code": {
+      "enum": [
+        "bad_message",
+        "message_too_large",
+        "protocol_major_mismatch",
+        "view_only",
+        "input_locked",
+        "instance_mismatch",
+        "instance_ended",
+        "not_owner",
+        "owner_gen_stale",
+        "seq_duplicate",
+        "seq_out_of_order",
+        "resize_out_of_range",
+        "resyncing",
+        "unsupported_terminal_state",
+        "layout_conflict",
+        "layout_invalid"
+      ],
+      "description": "Rejection and error codes (technical design 4.15, messages)."
+    },
+    "protocol": {
+      "type": "object",
+      "required": [
+        "major",
+        "minor"
+      ],
+      "properties": {
+        "major": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minor": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "panel_kind": {
+      "type": "string",
+      "pattern": "^[a-z][a-z_]{0,31}$",
+      "description": "Panel kind. The state task fixes the list; clients show unknown kinds as a placeholder."
+    },
+    "ref": {
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/id"
+        },
+        "task": {
+          "$ref": "#/$defs/id"
+        },
+        "run": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "description": "What a panel shows: a target, a task, a run of a task or a terminal session instance."
+    },
+    "coord": {
+      "type": "number",
+      "minimum": -1000000,
+      "maximum": 1000000
+    },
+    "extent": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 100000
+    },
+    "panel": {
+      "type": "object",
+      "required": [
+        "kind",
+        "ref",
+        "x",
+        "y",
+        "w",
+        "h",
+        "z",
+        "rev"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/panel_kind"
+        },
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "x": {
+          "$ref": "#/$defs/coord"
+        },
+        "y": {
+          "$ref": "#/$defs/coord"
+        },
+        "w": {
+          "$ref": "#/$defs/extent"
+        },
+        "h": {
+          "$ref": "#/$defs/extent"
+        },
+        "z": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rev": {
+          "$ref": "#/$defs/gen"
+        }
+      },
+      "description": "A panel in world coordinates at zoom 1, in CSS pixels."
+    },
+    "canvas": {
+      "type": "object",
+      "required": [
+        "version",
+        "panels"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "panels": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/panel"
+          }
+        }
+      }
+    },
+    "change": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "kind",
+            "ref",
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "properties": {
+            "op": {
+              "const": "add"
+            },
+            "kind": {
+              "$ref": "#/$defs/panel_kind"
+            },
+            "ref": {
+              "$ref": "#/$defs/ref"
+            },
+            "x": {
+              "$ref": "#/$defs/coord"
+            },
+            "y": {
+              "$ref": "#/$defs/coord"
+            },
+            "w": {
+              "$ref": "#/$defs/extent"
+            },
+            "h": {
+              "$ref": "#/$defs/extent"
+            }
+          },
+          "additionalProperties": false,
+          "description": "The server assigns the panel id and z."
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "panel_id",
+            "base_rev",
+            "x",
+            "y"
+          ],
+          "properties": {
+            "op": {
+              "const": "move"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/id"
+            },
+            "base_rev": {
+              "$ref": "#/$defs/gen"
+            },
+            "x": {
+              "$ref": "#/$defs/coord"
+            },
+            "y": {
+              "$ref": "#/$defs/coord"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "panel_id",
+            "base_rev",
+            "w",
+            "h"
+          ],
+          "properties": {
+            "op": {
+              "const": "resize"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/id"
+            },
+            "base_rev": {
+              "$ref": "#/$defs/gen"
+            },
+            "x": {
+              "$ref": "#/$defs/coord"
+            },
+            "y": {
+              "$ref": "#/$defs/coord"
+            },
+            "w": {
+              "$ref": "#/$defs/extent"
+            },
+            "h": {
+              "$ref": "#/$defs/extent"
+            }
+          },
+          "additionalProperties": false,
+          "description": "x and y are present when a left or top edge moved. The PTY size does not change."
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "panel_id",
+            "base_rev"
+          ],
+          "properties": {
+            "op": {
+              "const": "raise"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/id"
+            },
+            "base_rev": {
+              "$ref": "#/$defs/gen"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "panel_id",
+            "base_rev"
+          ],
+          "properties": {
+            "op": {
+              "const": "remove"
+            },
+            "panel_id": {
+              "$ref": "#/$defs/id"
+            },
+            "base_rev": {
+              "$ref": "#/$defs/gen"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "owner": {
+      "type": "object",
+      "required": [
+        "owner_gen",
+        "holder"
+      ],
+      "properties": {
+        "owner_gen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "holder": {
+          "enum": [
+            "you",
+            "other",
+            "none"
+          ]
+        },
+        "device": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "description": "owner_gen 0 means nobody has owned the instance yet. device is the holder's display name when holder is other."
+    },
+    "input_state": {
+      "type": "object",
+      "required": [
+        "open"
+      ],
+      "properties": {
+        "open": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": [
+            "view_only",
+            "input_locked",
+            "not_owner",
+            "instance_ended",
+            "resyncing",
+            "unsupported_terminal_state",
+            "protocol_major_mismatch"
+          ]
+        }
+      },
+      "description": "Whether this connection may send input now, and why not."
+    },
+    "output_header": {
+      "type": "object",
+      "required": [
+        "instance",
+        "out_gen",
+        "offset"
+      ],
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "out_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "offset": {
+          "$ref": "#/$defs/offset"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Header of a binary output frame. offset is the position of the first payload byte."
+    },
+    "client.hello": {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol",
+        "features"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol": {
+          "$ref": "#/$defs/protocol"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "maxItems": 32,
+          "uniqueItems": true
+        },
+        "events": {
+          "type": "object",
+          "required": [
+            "stream_gen",
+            "last_seq"
+          ],
+          "properties": {
+            "stream_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "last_seq": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "description": "The last state event this client applied. Absent on a first connection."
+        }
+      },
+      "additionalProperties": false,
+      "description": "First message of every connection."
+    },
+    "client.snapshot_request": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "snapshot_request"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Sent when the client sees a gap in event sequence numbers."
+    },
+    "client.layout_change": {
+      "type": "object",
+      "required": [
+        "type",
+        "target",
+        "base_version",
+        "request_id",
+        "changes"
+      ],
+      "properties": {
+        "type": {
+          "const": "layout_change"
+        },
+        "target": {
+          "$ref": "#/$defs/id"
+        },
+        "base_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "request_id": {
+          "$ref": "#/$defs/request_id"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "All changes apply together or none do. Only input devices may send it."
+    },
+    "client.term_open": {
+      "type": "object",
+      "required": [
+        "type",
+        "panel_id",
+        "instance"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_open"
+        },
+        "panel_id": {
+          "$ref": "#/$defs/id"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "resume": {
+          "type": "object",
+          "required": [
+            "out_gen",
+            "cursor"
+          ],
+          "properties": {
+            "out_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "cursor": {
+              "$ref": "#/$defs/offset"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Only when the same live parser already applied every byte before cursor."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Subscribe this connection to a terminal session instance."
+    },
+    "client.term_ack": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "out_gen",
+        "applied"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_ack"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "out_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "applied": {
+          "$ref": "#/$defs/offset"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Every byte before applied has been written to the terminal parser."
+    },
+    "client.term_input": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "owner_gen",
+        "seq",
+        "data"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_input"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "owner_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "minLength": 4,
+          "maxLength": 87384,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Keys or a paste. data is base64 of the exact bytes, at most 64 KiB decoded."
+    },
+    "client.term_resize": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "owner_gen",
+        "seq",
+        "cols",
+        "rows"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_resize"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "owner_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false,
+      "description": "The owner's explicit terminal fit. Shares the seq space of term_input."
+    },
+    "client.term_take": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "request_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_take"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "request_id": {
+          "$ref": "#/$defs/request_id"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Take input ownership of the instance for this connection."
+    },
+    "client.term_close": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_close"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Unsubscribe. Ownership held by this connection is released."
+    },
+    "server.welcome": {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol",
+        "conn_gen",
+        "device",
+        "input_locked",
+        "events"
+      ],
+      "properties": {
+        "type": {
+          "const": "welcome"
+        },
+        "protocol": {
+          "$ref": "#/$defs/protocol"
+        },
+        "conn_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "device": {
+          "type": "object",
+          "required": [
+            "name",
+            "permission"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "permission": {
+              "enum": [
+                "view",
+                "input"
+              ]
+            }
+          }
+        },
+        "input_locked": {
+          "type": "boolean"
+        },
+        "events": {
+          "type": "object",
+          "required": [
+            "stream_gen",
+            "mode",
+            "from_seq"
+          ],
+          "properties": {
+            "stream_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "mode": {
+              "enum": [
+                "replay",
+                "snapshot"
+              ]
+            },
+            "from_seq": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "description": "replay: events after from_seq follow. snapshot: a snapshot at from_seq follows."
+        }
+      },
+      "description": "Answer to hello when the major versions match."
+    },
+    "server.snapshot": {
+      "type": "object",
+      "required": [
+        "type",
+        "stream_gen",
+        "seq",
+        "canvases",
+        "input_locked"
+      ],
+      "properties": {
+        "type": {
+          "const": "snapshot"
+        },
+        "stream_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "canvases": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/canvas"
+          }
+        },
+        "input_locked": {
+          "type": "boolean"
+        }
+      },
+      "description": "Whole shared state as of seq. Apply only events after seq."
+    },
+    "server.event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "stream_gen",
+            "seq",
+            "kind",
+            "target",
+            "version",
+            "panels"
+          ],
+          "properties": {
+            "type": {
+              "const": "event"
+            },
+            "stream_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "seq": {
+              "$ref": "#/$defs/seq"
+            },
+            "kind": {
+              "const": "layout"
+            },
+            "target": {
+              "$ref": "#/$defs/id"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "request_id": {
+              "$ref": "#/$defs/request_id"
+            },
+            "panels": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "#/$defs/id"
+              },
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/panel"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "description": "One applied layout transaction. A null panel was removed."
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "stream_gen",
+            "seq",
+            "kind",
+            "input_locked"
+          ],
+          "properties": {
+            "type": {
+              "const": "event"
+            },
+            "stream_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "seq": {
+              "$ref": "#/$defs/seq"
+            },
+            "kind": {
+              "const": "input_lock"
+            },
+            "input_locked": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "server.layout_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "version"
+          ],
+          "properties": {
+            "type": {
+              "const": "layout_result"
+            },
+            "request_id": {
+              "$ref": "#/$defs/request_id"
+            },
+            "result": {
+              "const": "applied"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "added": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "description": "Panel ids for the add changes, in their order."
+            }
+          },
+          "description": "The change was saved; the event carrying it is also sent to every device."
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "code",
+            "current"
+          ],
+          "properties": {
+            "type": {
+              "const": "layout_result"
+            },
+            "request_id": {
+              "$ref": "#/$defs/request_id"
+            },
+            "result": {
+              "const": "rejected"
+            },
+            "code": {
+              "enum": [
+                "layout_conflict",
+                "layout_invalid",
+                "view_only",
+                "bad_message"
+              ]
+            },
+            "conflicts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              }
+            },
+            "current": {
+              "$ref": "#/$defs/canvas"
+            }
+          },
+          "description": "Nothing was applied. Neither side reapplies it automatically."
+        }
+      ]
+    },
+    "server.term_opened": {
+      "type": "object",
+      "required": [
+        "type",
+        "panel_id",
+        "instance",
+        "out_gen",
+        "mode",
+        "start",
+        "cols",
+        "rows",
+        "alive",
+        "owner",
+        "input"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_opened"
+        },
+        "panel_id": {
+          "$ref": "#/$defs/id"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "out_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "mode": {
+          "enum": [
+            "continue",
+            "seed"
+          ]
+        },
+        "start": {
+          "$ref": "#/$defs/offset"
+        },
+        "missed_before": {
+          "type": "boolean",
+          "description": "Output before this point was lost beyond the retained range."
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "alive": {
+          "type": "boolean"
+        },
+        "ended_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        },
+        "input": {
+          "$ref": "#/$defs/input_state"
+        }
+      },
+      "description": "continue: bytes from start follow into the same parser. seed: reset the parser; bytes from start (0) follow."
+    },
+    "server.term_reset": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "out_gen",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_reset"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "out_gen": {
+          "$ref": "#/$defs/gen"
+        },
+        "reason": {
+          "enum": [
+            "new_generation",
+            "cursor_expired",
+            "host_restart"
+          ]
+        }
+      },
+      "description": "Discard the parser of this instance. A seed of out_gen from offset 0 follows; input stays closed."
+    },
+    "server.term_status": {
+      "type": "object",
+      "required": [
+        "type",
+        "instance",
+        "alive",
+        "cols",
+        "rows",
+        "owner",
+        "input"
+      ],
+      "properties": {
+        "type": {
+          "const": "term_status"
+        },
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "alive": {
+          "type": "boolean"
+        },
+        "ended_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cols": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner": {
+          "$ref": "#/$defs/owner"
+        },
+        "input": {
+          "$ref": "#/$defs/input_state"
+        },
+        "request_id": {
+          "$ref": "#/$defs/request_id"
+        }
+      },
+      "description": "Current status of a subscribed instance, after any change and as the answer to term_take."
+    },
+    "server.input_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "instance",
+            "owner_gen",
+            "seq",
+            "result"
+          ],
+          "properties": {
+            "type": {
+              "const": "input_result"
+            },
+            "instance": {
+              "$ref": "#/$defs/id"
+            },
+            "owner_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "seq": {
+              "$ref": "#/$defs/seq"
+            },
+            "result": {
+              "enum": [
+                "applied",
+                "unknown"
+              ]
+            }
+          },
+          "description": "applied: the host wrote every byte to the PTY. unknown: it cannot tell; never resent."
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "instance",
+            "owner_gen",
+            "seq",
+            "result",
+            "code"
+          ],
+          "properties": {
+            "type": {
+              "const": "input_result"
+            },
+            "instance": {
+              "$ref": "#/$defs/id"
+            },
+            "owner_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "seq": {
+              "$ref": "#/$defs/seq"
+            },
+            "result": {
+              "const": "rejected"
+            },
+            "code": {
+              "$ref": "#/$defs/code"
+            }
+          },
+          "description": "Nothing was written to the PTY."
+        }
+      ]
+    },
+    "server.error": {
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "code": {
+          "$ref": "#/$defs/code"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "request_id": {
+          "$ref": "#/$defs/request_id"
+        },
+        "server_protocol": {
+          "$ref": "#/$defs/protocol"
+        }
+      },
+      "description": "A message the server could not take. protocol_major_mismatch carries server_protocol and the connection closes with 4001."
+    },
+    "client": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/client.hello"
+        },
+        {
+          "$ref": "#/$defs/client.snapshot_request"
+        },
+        {
+          "$ref": "#/$defs/client.layout_change"
+        },
+        {
+          "$ref": "#/$defs/client.term_open"
+        },
+        {
+          "$ref": "#/$defs/client.term_ack"
+        },
+        {
+          "$ref": "#/$defs/client.term_input"
+        },
+        {
+          "$ref": "#/$defs/client.term_resize"
+        },
+        {
+          "$ref": "#/$defs/client.term_take"
+        },
+        {
+          "$ref": "#/$defs/client.term_close"
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/server.welcome"
+        },
+        {
+          "$ref": "#/$defs/server.snapshot"
+        },
+        {
+          "$ref": "#/$defs/server.event"
+        },
+        {
+          "$ref": "#/$defs/server.layout_result"
+        },
+        {
+          "$ref": "#/$defs/server.term_opened"
+        },
+        {
+          "$ref": "#/$defs/server.term_reset"
+        },
+        {
+          "$ref": "#/$defs/server.term_status"
+        },
+        {
+          "$ref": "#/$defs/server.input_result"
+        },
+        {
+          "$ref": "#/$defs/server.error"
+        }
+      ]
+    }
+  }
+}

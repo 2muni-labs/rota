@@ -1,0 +1,26 @@
+{
+  "type": "snapshot",
+  "stream_gen": 3,
+  "seq": 0,
+  "input_locked": false,
+  "canvases": {
+    "rota": {
+      "version": 42,
+      "panels": {
+        "p-12": {
+          "kind": "terminal",
+          "ref": {
+            "target": "rota",
+            "instance": "i-7f3a"
+          },
+          "x": 0,
+          "y": 0,
+          "w": 720,
+          "h": 480,
+          "z": 3,
+          "rev": 4
+        }
+      }
+    }
+  }
+}

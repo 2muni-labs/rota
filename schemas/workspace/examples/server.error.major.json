@@ -1,0 +1,9 @@
+{
+  "type": "error",
+  "code": "protocol_major_mismatch",
+  "message": "server speaks protocol 2.0; update the client",
+  "server_protocol": {
+    "major": 2,
+    "minor": 0
+  }
+}

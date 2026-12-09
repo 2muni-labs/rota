@@ -1,0 +1,4 @@
+{
+  "type": "tmux",
+  "command": "new-window"
+}

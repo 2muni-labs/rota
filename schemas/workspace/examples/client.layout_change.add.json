@@ -1,0 +1,21 @@
+{
+  "type": "layout_change",
+  "target": "rota",
+  "base_version": 41,
+  "request_id": "r-0013",
+  "changes": [
+    {
+      "op": "add",
+      "kind": "log",
+      "ref": {
+        "target": "rota",
+        "task": "m-ws-auth",
+        "run": 1
+      },
+      "x": 1560,
+      "y": 0,
+      "w": 640,
+      "h": 480
+    }
+  ]
+}

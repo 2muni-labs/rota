@@ -1,0 +1,7 @@
+{
+  "type": "event",
+  "stream_gen": 2,
+  "seq": 120,
+  "kind": "input_lock",
+  "input_locked": true
+}
