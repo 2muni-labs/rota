@@ -29,6 +29,7 @@ pythonpath = [
     "tests/schedule",
     "tests/session",
     "tests/track",
+    "tests/workspace",
 ]
 
 [tool.ruff]
@@ -47,6 +48,7 @@ src = [
     "tests/schedule",
     "tests/session",
     "tests/track",
+    "tests/workspace",
 ]
 include = ["**/*.py", "**/*.pyi"]
 
