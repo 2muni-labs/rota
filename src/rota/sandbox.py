@@ -11,6 +11,7 @@ Measure again after a macOS update (execution design, chapter 6).
 import os
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -165,3 +166,101 @@ def check(*, executable: str, worktree: Path, tmpdir: Path, home: Path) -> None:
         lines = result.stderr.splitlines()
         detail = f": {lines[0]}" if lines else ""
         raise SandboxError(f"샌드박스 점검 종료 코드 {result.returncode}{detail}")
+
+
+# The workspace server's profile (security design chapter 5, m-ws-profile).
+# Deny by default; measured on macOS 15.8.3 on 2026-12-10 with Python 3.14.8 and
+# tmux 3.8. The server binds only LISTEN, connects only to LOCALAPI and the
+# dedicated tmux socket, reads only Python, the rota package, its certificate,
+# key, allow list and the LocalAPI password, and writes only STATE_DIR, never its
+# own allow list, certificate or key even when they sit inside STATE_DIR.
+WORKSPACE_PROFILE = """\
+(version 1)
+(deny default)
+(import "system.sb")
+
+(allow process-fork)
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read-metadata)
+
+(allow file-read*
+  (subpath (param "PYTHON_BASE"))
+  (subpath (param "PYTHON_ENV"))
+  (subpath (param "PACKAGE"))
+  (literal (param "CERT_FILE"))
+  (literal (param "KEY_FILE"))
+  (literal (param "ALLOW_LIST"))
+  (literal (param "TAILSCALE_PROOF"))
+  (literal "/dev/urandom")
+  (literal "/dev/random")
+  (literal "/dev/null"))
+(allow process-exec
+  (literal (param "PYTHON_EXE"))
+  (literal (param "PYTHON_REAL"))
+  (literal (param "TMUX"))
+  (literal (param "TMUX_REAL")))
+(allow file-read* (subpath (param "TMUX_PREFIX")))
+
+(allow file-read* file-write* (subpath (param "STATE_DIR")))
+(deny file-write*
+  (literal (param "ALLOW_LIST"))
+  (literal (param "CERT_FILE"))
+  (literal (param "KEY_FILE")))
+(allow file-write* (literal "/dev/null"))
+
+(allow file-read* file-write* file-ioctl
+  (literal "/dev/ptmx")
+  (regex #"^/dev/ttys[0-9]+$"))
+(allow pseudo-tty)
+
+(allow network-bind network-inbound (local tcp (param "LISTEN")))
+(allow network-outbound (remote tcp (param "LOCALAPI")))
+(allow network-outbound (remote unix-socket (path-literal (param "TMUX_SOCKET"))))
+(allow system-socket)
+"""
+
+TAILSCALE_DIR = Path("/Library/Tailscale")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkspaceSandbox:
+    """The parameters of WORKSPACE_PROFILE for one server start."""
+
+    python_exe: Path
+    python_real: Path
+    python_env: Path
+    python_base: Path
+    package: Path
+    tmux: Path
+    tmux_real: Path
+    tmux_prefix: Path
+    cert_file: Path
+    key_file: Path
+    allow_list: Path
+    tailscale_proof: Path
+    state_dir: Path
+    tmux_socket: Path
+    listen_port: int
+    localapi_port: int
+
+
+def wrap_workspace(
+    argv: Sequence[str], box: WorkspaceSandbox, *, executable: str
+) -> list[str]:
+    """Return argv run under WORKSPACE_PROFILE with box as its parameters."""
+    raise NotImplementedError
+
+
+def workspace_sandbox(
+    *,
+    rota_home: Path,
+    cert_file: Path,
+    key_file: Path,
+    allow_list: Path,
+    listen_port: int,
+    tailscale_dir: Path = TAILSCALE_DIR,
+    tmux: str | None = None,
+) -> WorkspaceSandbox:
+    """Collect the profile parameters outside the sandbox, for rota workspace serve."""
+    raise NotImplementedError
