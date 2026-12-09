@@ -260,15 +260,46 @@ def test_workspace_sandbox_collects_the_parameters(
         tmux=Path("/opt/local/bin/tmux"),
         tmux_real=Path(os.path.realpath("/opt/local/bin/tmux")),
         tmux_prefix=Path("/opt/local").resolve(),
-        cert_file=Path("/etc/rota/ws.crt"),
-        key_file=Path("/etc/rota/ws.key"),
-        allow_list=Path("/var/rota/devices.json"),
-        tailscale_proof=tailscale / "sameuserproof-41112",
+        cert_file=Path("/etc/rota/ws.crt").resolve(),
+        key_file=Path("/etc/rota/ws.key").resolve(),
+        allow_list=Path("/var/rota/devices.json").resolve(),
+        tailscale_proof=tailscale.resolve() / "sameuserproof-41112",
         state_dir=state,
         tmux_socket=state / "tmux.sock",
         listen_port=9443,
         localapi_port=41112,
     )
+
+
+def test_workspace_sandbox_resolves_the_trust_files_behind_a_link(
+    tmp_path: Path, tailscale: Path
+) -> None:
+    # The profile denies writes to these paths inside the writable state
+    # directory. It matches resolved paths, so a link in the configured path
+    # would leave the deny without effect (PR #923 review).
+    rota_home = tmp_path / "rota-home"
+    state = rota_home / "workspace"
+    state.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(state)
+    (tmp_path / "home-link").symlink_to(rota_home)
+    box = collect(
+        tmp_path,
+        tailscale,
+        rota_home=tmp_path / "home-link",
+        cert_file=link / "cert.pem",
+        key_file=link / "key.pem",
+        allow_list=link / "devices.json",
+    )
+    real = state.resolve()
+    assert box.state_dir == real
+    assert box.cert_file == real / "cert.pem"
+    assert box.key_file == real / "key.pem"
+    assert box.allow_list == real / "devices.json"
+    tailscale_link = tmp_path / "tailscale-link"
+    tailscale_link.symlink_to(tailscale)
+    linked = collect(tmp_path, tailscale_link)
+    assert linked.tailscale_proof == tailscale.resolve() / "sameuserproof-41112"
 
 
 def test_workspace_sandbox_makes_a_private_state_directory(

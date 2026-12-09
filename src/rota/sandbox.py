@@ -333,10 +333,12 @@ def workspace_sandbox(
         tmux=tmux_path,
         tmux_real=Path(os.path.realpath(tmux_path)),
         tmux_prefix=tmux_prefix,
-        cert_file=cert_file,
-        key_file=key_file,
-        allow_list=allow_list,
-        tailscale_proof=tailscale_dir / f"sameuserproof-{link}",
+        # The profile matches resolved paths: an unresolved path behind a link
+        # would leave the write deny on the trust files without effect.
+        cert_file=cert_file.resolve(),
+        key_file=key_file.resolve(),
+        allow_list=allow_list.resolve(),
+        tailscale_proof=tailscale_dir.resolve() / f"sameuserproof-{link}",
         state_dir=state_dir,
         tmux_socket=state_dir / "tmux.sock",
         listen_port=listen_port,
