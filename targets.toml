@@ -5,8 +5,8 @@ default_branch = "main"
 setup_command = "uv sync --frozen"
 test_command = ".venv/bin/python -m pytest"
 lint_command = ".venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check ."
-safety_paths = ["CLAUDE.md", "AGENTS.md", "targets.toml", ".claude/**", "scripts/**", "src/rota/redact.py", "src/rota/runtime_migration.py", "src/rota/credentials.py", "src/rota/github.py", "src/rota/tracksync.py", "src/rota/gitops.py", "src/rota/gate.py", "src/rota/testselect.py", "src/rota/fulltest.py", "src/rota/sandbox.py", "src/rota/review.py", "src/rota/lanes/base.py", "src/rota/runner.py", "src/rota/lanes/claude.py", "src/rota/launcher.py", "src/rota/hooks.py", "src/rota/guard.py", "src/rota/selfcheck.py", "src/rota/signature.py", "src/rota/doctor.py", "src/rota/latest.py", "src/rota/service.py", "src/rota/gc.py", "src/rota/upgrade.py", "config/**", ".github/workflows/**", "workspace/client/vendor/**"]
-shared_paths = ["pyproject.toml", "uv.lock", ".gitignore", "AGENTS.md", "CLAUDE.md", "targets.toml", ".claude/**", ".github/**", "docs/**", "schemas/**", "scripts/**", "templates/**", "config/**", "workspace/client/vendor/**"]
+safety_paths = ["CLAUDE.md", "AGENTS.md", "targets.toml", ".claude/**", "scripts/**", "src/rota/redact.py", "src/rota/runtime_migration.py", "src/rota/credentials.py", "src/rota/github.py", "src/rota/tracksync.py", "src/rota/gitops.py", "src/rota/gate.py", "src/rota/testselect.py", "src/rota/fulltest.py", "src/rota/sandbox.py", "src/rota/review.py", "src/rota/lanes/base.py", "src/rota/runner.py", "src/rota/lanes/claude.py", "src/rota/launcher.py", "src/rota/hooks.py", "src/rota/guard.py", "src/rota/selfcheck.py", "src/rota/signature.py", "src/rota/doctor.py", "src/rota/latest.py", "src/rota/service.py", "src/rota/gc.py", "src/rota/upgrade.py", "config/**", ".github/workflows/**", "src/rota/workspace/client/vendor/**", "src/rota/workspace/server.py", "src/rota/workspace/auth.py", "src/rota/workspace/tmux.py", "src/rota/workspace/terminal.py", "src/rota/workspace/input.py"]
+shared_paths = ["pyproject.toml", "uv.lock", ".gitignore", "AGENTS.md", "CLAUDE.md", "targets.toml", ".claude/**", ".github/**", "docs/**", "schemas/**", "scripts/**", "templates/**", "config/**", "src/rota/workspace/client/vendor/**"]
 
 # Test groups (technical design 4.14). Each group runs tests/<group>/.
 [targets."rota".test_select]
@@ -70,6 +70,6 @@ tests = ["tests/integration/**"]
 command = ".venv/bin/python -m pytest tests/integration"
 
 [targets."rota".test_groups.workspace]
-sources = ["workspace/**"]
+sources = ["src/rota/workspace/**"]
 tests = ["tests/workspace/**"]
 command = ".venv/bin/python -m pytest tests/workspace"

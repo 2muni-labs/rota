@@ -36,10 +36,12 @@ sub-agent and find a conflict that affects your task, stop and report `BLOCKED`.
 ## Technical conventions
 
 - Python 3.14. The runtime uses the standard library only: the pipeline in
-  `src/rota/` and the workspace server under `workspace/` alike (ADR 0053).
-- The workspace client under `workspace/client/` is static ES modules with no
-  build step. Its only outside code is the pinned files under
-  `workspace/client/vendor/`, each directory recorded in its `VENDOR.toml`.
+  `src/rota/` and the workspace server in `src/rota/workspace/` alike (ADR 0053,
+  ADR 0055). The pipeline never imports `rota.workspace`.
+- The workspace client under `src/rota/workspace/client/` is static ES modules
+  with no build step. Its only outside code is the pinned files under
+  `src/rota/workspace/client/vendor/`, each directory recorded in its
+  `VENDOR.toml`.
 - Type hints on all function signatures.
 - `pytest` and `ruff` are development-only dependencies.
 - `rota prepare` runs `uv sync --frozen` in each new worktree, outside the
@@ -56,8 +58,8 @@ sub-agent and find a conflict that affects your task, stop and report `BLOCKED`.
 docs/design/       design documents
 docs/decisions/    decision records (ADR), one per file
 src/rota/          rota package
-workspace/         workspace server and client (M20, ADR 0053)
-workspace/client/vendor/  pinned outside client code, recorded in VENDOR.toml
+src/rota/workspace/  workspace server and client (M20, ADR 0053, ADR 0055)
+src/rota/workspace/client/vendor/  pinned outside client code, recorded in VENDOR.toml
 tests/             tests, owned by the main agent
 docs/github-tracking.json  reviewed project/issue recovery bindings
 docs/roadmap.toml  hub roadmap that rota roadmap reads
@@ -104,7 +106,8 @@ design.
 - Never change anything under `tests/`. Doing so fails gate G1.
 - Shared files belong to the main agent: `pyproject.toml`, `uv.lock`,
   `.gitignore`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/`, `config/`,
-  `docs/`, `schemas/`, `scripts/`, `templates/`, `workspace/client/vendor/`.
+  `docs/`, `schemas/`, `scripts/`, `templates/`,
+  `src/rota/workspace/client/vendor/`.
   If one must change, report `BLOCKED` with the request.
 
 **Do not commit**
