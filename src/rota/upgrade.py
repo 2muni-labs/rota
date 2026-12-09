@@ -16,7 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from rota import github, store, terminal
+from rota import github, service, store, terminal
 from rota.models import TaskState
 
 TAG_PATTERN: Final = r"v[0-9]+\.[0-9]+\.[0-9]+"
@@ -725,6 +725,16 @@ def run_resume_only(
         return _resume_report(conn, env, report, installed_at=installed_at)
 
 
+def _restart_workspace(env: UpgradeEnv) -> str:
+    """Stop the workspace server once so that launchd starts the new code."""
+    assert env.uid is not None
+    try:
+        result = env.run(service.workspace_kill_argv(env.uid), timeout=30)
+    except OSError, subprocess.SubprocessError:
+        return "failed"
+    return service.workspace_restart_status(result.returncode)
+
+
 def run_upgrade(
     conn: sqlite3.Connection,
     env: UpgradeEnv,
@@ -786,6 +796,12 @@ def run_upgrade(
                     "reason": reason,
                     "at": env.now().isoformat(),
                 }
+
+        if (
+            outcome in (UpgradeOutcome.INSTALLED, UpgradeOutcome.ROLLED_BACK)
+            and env.uid is not None
+        ):
+            report = replace(report, workspace_restart=_restart_workspace(env))
 
         if outcome in (UpgradeOutcome.NONE, UpgradeOutcome.INSTALLED) or (
             outcome == UpgradeOutcome.BUSY
