@@ -41,7 +41,9 @@ sub-agent and find a conflict that affects your task, stop and report `BLOCKED`.
 - The workspace client under `src/rota/workspace/client/` is static ES modules
   with no build step. Its only outside code is the pinned files under
   `src/rota/workspace/client/vendor/`, each directory recorded in its
-  `VENDOR.toml`.
+  `VENDOR.toml`. This describes the code as it stands: the final client stack
+  waits for measurement W-M8 and its own ADR (ADR 0056). Until that ADR
+  merges, add no build step or outside client code.
 - Type hints on all function signatures.
 - `pytest` and `ruff` are development-only dependencies.
 - `rota prepare` runs `uv sync --frozen` in each new worktree, outside the

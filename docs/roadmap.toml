@@ -146,7 +146,7 @@ exit = ["Codex 메인으로 작업 묶음 2개 이상을 끝내고 Claude 유료
 id = "P5b"
 title = "작업공간"
 status = "planned"
-exit = ["작업공간 v1이 Windows에서 인수 시나리오를 모두 통과 (iPhone·iPad는 보류, ADR 0044)"]
+exit = ["작업공간 v1이 Windows·macOS 설치 앱에서 인수 시나리오를 모두 통과해 데스크톱 출시, 이어서 iPad 출시 (iPhone은 범위 밖, ADR 0056)"]
 
   [[phase.milestone]]
   id = "M20"
