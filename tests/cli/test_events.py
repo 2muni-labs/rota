@@ -482,3 +482,175 @@ def test_an_unknown_kind_is_left_out(conn: sqlite3.Connection) -> None:
         (TARGET,),
     )
     assert events.read_events(conn, since=0, target=None) == []
+
+
+# pages (m-events-page)
+
+
+def add_events(conn: sqlite3.Connection, count: int, target: str = TARGET) -> None:
+    """Add count transition events for one new task of target."""
+    states = [
+        TaskState.PREPARED,
+        TaskState.RESERVED,
+        TaskState.RUNNING,
+        TaskState.JUDGING,
+        TaskState.RESERVED,
+    ]
+    task_id = f"feat-{target}-{count}"
+    add_task(conn, task_id, target)
+    for index in range(count):
+        expected = TaskState.PREPARED if index == 0 else states[index]
+        move(conn, task_id, expected, states[index + 1])
+
+
+def test_page_size_is_500() -> None:
+    assert events.PAGE_SIZE == 500
+
+
+def test_read_events_limit_returns_the_first_rows_after_since(
+    conn: sqlite3.Connection,
+) -> None:
+    add_events(conn, 4)
+    assert [
+        e["id"] for e in events.read_events(conn, since=0, target=None, limit=2)
+    ] == [1, 2]
+    assert [
+        e["id"] for e in events.read_events(conn, since=2, target=None, limit=2)
+    ] == [3, 4]
+    assert [
+        e["id"] for e in events.read_events(conn, since=3, target=None, limit=2)
+    ] == [4]
+    assert events.read_events(conn, since=4, target=None, limit=2) == []
+    assert [
+        e["id"] for e in events.read_events(conn, since=0, target=None, limit=None)
+    ] == [
+        1,
+        2,
+        3,
+        4,
+    ]
+
+
+def test_read_events_limit_counts_only_the_targets_events(
+    conn: sqlite3.Connection,
+) -> None:
+    add_task(conn, "feat-a")
+    add_task(conn, "feat-b", OTHER)
+    move(conn, "feat-b", TaskState.PREPARED, TaskState.QUEUED)
+    move(conn, "feat-a", TaskState.PREPARED, TaskState.RESERVED)
+    move(conn, "feat-a", TaskState.RESERVED, TaskState.RUNNING)
+    found = events.read_events(conn, since=0, target=TARGET, limit=2)
+    assert [(e["id"], e["target"]) for e in found] == [(2, TARGET), (3, TARGET)]
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_read_events_rejects_a_limit_below_one(
+    conn: sqlite3.Connection, limit: int
+) -> None:
+    with pytest.raises(ValueError):
+        events.read_events(conn, since=0, target=None, limit=limit)
+
+
+class Spy:
+    """Record each read_events call: since, limit and the number returned."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[int, int | None, int]] = []
+        real = events.read_events
+
+        def read(
+            conn: sqlite3.Connection,
+            *,
+            since: int,
+            target: str | None,
+            limit: int | None = None,
+        ) -> list[dict[str, object]]:
+            found = real(conn, since=since, target=target, limit=limit)
+            self.calls.append((since, limit, len(found)))
+            return found
+
+        monkeypatch.setattr(events, "read_events", read)
+
+
+def test_stream_reads_page_by_page_until_a_short_page(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_events(conn, 4)
+    add_events(conn, 1)
+    monkeypatch.setattr(events, "PAGE_SIZE", 2)
+    spy = Spy(monkeypatch)
+    written: list[str] = []
+    last = events.stream(conn, written.append)
+    assert ids(written) == [1, 2, 3, 4, 5]
+    assert last == 5
+    assert spy.calls == [(0, 2, 2), (2, 2, 2), (4, 2, 1)]
+
+
+def test_stream_reads_an_empty_page_after_an_exact_multiple(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_events(conn, 4)
+    monkeypatch.setattr(events, "PAGE_SIZE", 2)
+    spy = Spy(monkeypatch)
+    written: list[str] = []
+    assert events.stream(conn, written.append, since=0) == 4
+    assert ids(written) == [1, 2, 3, 4]
+    assert spy.calls == [(0, 2, 2), (2, 2, 2), (4, 2, 0)]
+
+
+def test_stream_pages_honour_since_and_target(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_task(conn, "feat-a")
+    add_task(conn, "feat-b", OTHER)
+    move(conn, "feat-a", TaskState.PREPARED, TaskState.RESERVED)
+    move(conn, "feat-b", TaskState.PREPARED, TaskState.QUEUED)
+    move(conn, "feat-a", TaskState.RESERVED, TaskState.RUNNING)
+    move(conn, "feat-a", TaskState.RUNNING, TaskState.JUDGING)
+    monkeypatch.setattr(events, "PAGE_SIZE", 1)
+    written: list[str] = []
+    last = events.stream(conn, written.append, since=1, target=TARGET)
+    assert ids(written) == [3, 4]
+    assert last == 4
+
+
+def test_follow_drains_full_pages_before_it_checks_stop_or_sleeps(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_events(conn, 4)
+    add_events(conn, 1)
+    monkeypatch.setattr(events, "PAGE_SIZE", 2)
+    spy = Spy(monkeypatch)
+    clock = Clock(stop_after_checks=1)
+    written: list[str] = []
+    last = events.stream(
+        conn, written.append, follow=True, sleep=clock.sleep, stopped=clock.stopped
+    )
+    assert ids(written) == [1, 2, 3, 4, 5]
+    assert last == 5
+    assert clock.slept == []
+    assert clock.checks == 1
+    assert spy.calls == [(0, 2, 2), (2, 2, 2), (4, 2, 1)]
+
+
+def test_follow_reads_new_events_in_pages_after_a_sleep(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_events(conn, 1)
+    monkeypatch.setattr(events, "PAGE_SIZE", 2)
+    spy = Spy(monkeypatch)
+    clock = Clock(stop_after_checks=3)
+    clock.on_sleep.append(lambda: add_events(conn, 3))
+    written: list[str] = []
+    last = events.stream(
+        conn,
+        written.append,
+        follow=True,
+        poll_sec=0.5,
+        sleep=clock.sleep,
+        stopped=clock.stopped,
+    )
+    assert ids(written) == [1, 2, 3, 4]
+    assert last == 4
+    assert clock.slept == [0.5]
+    assert spy.calls == [(0, 2, 1), (1, 2, 2), (3, 2, 1)]
