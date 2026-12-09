@@ -24,8 +24,8 @@
 ## 설치와 시작
 
 ```sh
-# 태그로 설치. 갱신은 실행 중인 작업이 없을 때 state.db를 백업한 뒤 --reinstall
-uv tool install git+https://github.com/2muni-labs/rota@v0.16.0
+# 최신 릴리스 태그로 처음 한 번 설치. 이후 갱신은 rota.upgrade가 함(rota service install)
+uv tool install git+https://github.com/2muni-labs/rota@v0.35.1
 
 # 허브 클론 위치를 셸 설정에 지정
 export ROTA_HUB=<허브 클론의 절대 경로>
