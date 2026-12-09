@@ -89,6 +89,7 @@ class Target:
     setup_command: str
     test_command: str
     lint_command: str
+    collect_command: str | None = None
     shared_paths: tuple[str, ...] = ()
     safety_paths: tuple[str, ...] = ()
     test_select: SelectConfig | None = None
@@ -397,12 +398,21 @@ def _target_from_entry(name: str, entry: object) -> Target:
     }
     entry = _table(
         entry,
-        required | {"shared_paths", "safety_paths", "test_select", "test_groups"},
+        required
+        | {
+            "shared_paths",
+            "safety_paths",
+            "test_select",
+            "test_groups",
+            "collect_command",
+        },
     )
     if not required <= entry.keys() or any(
         not _nonempty_string(entry[key]) for key in required
     ):
         raise ConfigError("Missing or invalid target field")
+    if "collect_command" in entry and not _nonempty_string(entry["collect_command"]):
+        raise ConfigError("Invalid collect_command")
     target_path = _absolute_path(entry["path"])
     _validate_github(entry["github"])
     shared = _target_path_list(
@@ -419,6 +429,7 @@ def _target_from_entry(name: str, entry: object) -> Target:
         setup_command=entry["setup_command"],
         test_command=entry["test_command"],
         lint_command=entry["lint_command"],
+        collect_command=entry.get("collect_command"),
         shared_paths=shared,
         safety_paths=safety,
         test_select=_select_config(entry),

@@ -16,7 +16,10 @@ from rota import scheduler, store
 from rota.config import Limits
 from rota.models import Grade, Lane, Task, TaskState
 from rota.scheduler import (
+    COLLECT_TIMEOUT_SEC,
     BlockedChain,
+    CollectError,
+    CollectResult,
     Decision,
     DispatchError,
     NextReport,
@@ -1607,6 +1610,101 @@ def test_no_reservation_is_made_when_a_pause_races_with_reservations(
         decision.waiting_for == ("paused:disk",)
         for _, decision in decisions[first_queued:]
     )
+
+
+# collect check (ADR 0054, m-dispatch-collect)
+
+
+class Collect:
+    """A fake collect check that records each worktree it is given."""
+
+    def __init__(self, result: CollectResult) -> None:
+        self.result = result
+        self.calls: list[Path] = []
+
+    def __call__(self, worktree: Path) -> CollectResult:
+        self.calls.append(worktree)
+        return self.result
+
+
+PASSED = CollectResult(ok=True, error=None, log_path="/logs/a.collect.log")
+FAILED = CollectResult(ok=False, error="command_failed", log_path="/logs/a.collect.log")
+
+
+def dispatch_with(
+    conn: sqlite3.Connection, spec: TaskSpec, collect: Collect
+) -> Decision:
+    return dispatch(conn, spec, limits=LIMITS, ttl_min=TTL, now=NOW, collect=collect)
+
+
+def test_the_collect_timeout_is_five_minutes() -> None:
+    assert COLLECT_TIMEOUT_SEC == 300
+
+
+def test_a_collect_error_is_a_dispatch_error() -> None:
+    assert issubclass(CollectError, DispatchError)
+
+
+def test_a_passing_collect_check_runs_once_on_the_worktree_and_reserves(
+    conn: sqlite3.Connection, repo: Path
+) -> None:
+    base = git(repo, "rev-parse", "HEAD")
+    only = commit(repo, "test.txt")
+    add_task(conn, "a", worktree=str(repo), base_sha=base)
+    collect = Collect(PASSED)
+    assert dispatch_with(conn, make_spec(), collect) == Decision(
+        state=TaskState.RESERVED
+    )
+    assert collect.calls == [repo]
+    task = get_task(conn, "a")
+    assert task is not None
+    assert task.test_sha == only
+    assert holders(conn) == {"a"}
+
+
+def test_a_failing_collect_check_refuses_and_leaves_the_task_untouched(
+    conn: sqlite3.Connection, repo: Path
+) -> None:
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "test.txt")
+    add_task(conn, "a", worktree=str(repo), base_sha=base)
+    collect = Collect(FAILED)
+    with pytest.raises(CollectError) as caught:
+        dispatch_with(conn, make_spec(), collect)
+    assert str(caught.value) == (
+        "Task a test commit fails to collect (command_failed); log: /logs/a.collect.log"
+    )
+    assert collect.calls == [repo]
+    assert state_of(conn, "a") is TaskState.PREPARED
+    task = get_task(conn, "a")
+    assert task is not None
+    assert task.test_sha is None
+    assert holders(conn) == set()
+
+
+def test_a_wrong_commit_count_is_refused_before_the_collect_check(
+    conn: sqlite3.Connection, repo: Path
+) -> None:
+    base = git(repo, "rev-parse", "HEAD")
+    commit(repo, "test.txt")
+    commit(repo, "later.txt")
+    add_task(conn, "a", worktree=str(repo), base_sha=base)
+    collect = Collect(PASSED)
+    with pytest.raises(DispatchError, match="exactly one test commit"):
+        dispatch_with(conn, make_spec(), collect)
+    assert collect.calls == []
+    assert state_of(conn, "a") is TaskState.PREPARED
+
+
+def test_a_task_without_tests_skips_the_collect_check(
+    conn: sqlite3.Connection, repo: Path
+) -> None:
+    base = git(repo, "rev-parse", "HEAD")
+    add_task(conn, "a", worktree=str(repo), base_sha=base)
+    collect = Collect(FAILED)
+    decision = dispatch_with(conn, make_spec(tests="none"), collect)
+    assert decision == Decision(state=TaskState.RESERVED)
+    assert collect.calls == []
 
 
 # lanes C and D without Claude (technical design 5.6, m-main-agent-config)
