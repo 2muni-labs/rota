@@ -16,6 +16,22 @@ class DispatchError(Exception):
     """A task cannot be dispatched as it stands."""
 
 
+class CollectError(DispatchError):
+    """The test commit fails the target's collect command (ADR 0054)."""
+
+
+COLLECT_TIMEOUT_SEC = 300
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CollectResult:
+    """Outcome of the collect command run on a test commit."""
+
+    ok: bool
+    error: str | None
+    log_path: str
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     """Where a judged task ended up. waiting_for is empty when it is reserved."""
@@ -278,8 +294,11 @@ def dispatch(
     limits: Limits,
     ttl_min: int,
     now: datetime | None = None,
+    collect: Callable[[Path], CollectResult] | None = None,
 ) -> Decision:
     """Record a prepared task's test commit, then judge it."""
+    if collect is not None:
+        raise NotImplementedError
     task = store.get_task(conn, spec.id)
     if task is None:
         raise store.TaskNotFoundError(spec.id)
