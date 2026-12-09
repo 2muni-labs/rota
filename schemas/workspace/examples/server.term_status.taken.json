@@ -1,0 +1,15 @@
+{
+  "type": "term_status",
+  "instance": "i-7f3a",
+  "alive": true,
+  "cols": 80,
+  "rows": 24,
+  "owner": {
+    "owner_gen": 3,
+    "holder": "you"
+  },
+  "input": {
+    "open": true
+  },
+  "request_id": "r-0014"
+}

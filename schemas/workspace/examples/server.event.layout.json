@@ -1,0 +1,25 @@
+{
+  "type": "event",
+  "stream_gen": 2,
+  "seq": 119,
+  "kind": "layout",
+  "target": "rota",
+  "version": 42,
+  "request_id": "r-0012",
+  "panels": {
+    "p-12": {
+      "kind": "terminal",
+      "ref": {
+        "target": "rota",
+        "instance": "i-7f3a"
+      },
+      "x": 800,
+      "y": 0,
+      "w": 720,
+      "h": 480,
+      "z": 3,
+      "rev": 5
+    },
+    "p-9": null
+  }
+}

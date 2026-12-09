@@ -1,0 +1,16 @@
+{
+  "type": "term_status",
+  "instance": "i-7f3a",
+  "alive": false,
+  "ended_at": "2026-12-09T07:00:00Z",
+  "cols": 80,
+  "rows": 24,
+  "owner": {
+    "owner_gen": 2,
+    "holder": "none"
+  },
+  "input": {
+    "open": false,
+    "reason": "instance_ended"
+  }
+}

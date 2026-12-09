@@ -1,0 +1,21 @@
+{
+  "type": "term_opened",
+  "panel_id": "p-12",
+  "instance": "i-7f3a",
+  "out_gen": 4,
+  "mode": "seed",
+  "start": 0,
+  "missed_before": true,
+  "cols": 80,
+  "rows": 24,
+  "alive": true,
+  "owner": {
+    "owner_gen": 2,
+    "holder": "other",
+    "device": "windows"
+  },
+  "input": {
+    "open": false,
+    "reason": "resyncing"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "input_result",
+  "instance": "i-7f3a",
+  "owner_gen": 2,
+  "seq": 19,
+  "result": "rejected",
+  "code": "owner_gen_stale"
+}

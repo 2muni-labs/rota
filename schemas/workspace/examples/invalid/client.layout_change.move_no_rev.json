@@ -1,0 +1,14 @@
+{
+  "type": "layout_change",
+  "target": "rota",
+  "base_version": 41,
+  "request_id": "r-3",
+  "changes": [
+    {
+      "op": "move",
+      "panel_id": "p-12",
+      "x": 1,
+      "y": 1
+    }
+  ]
+}

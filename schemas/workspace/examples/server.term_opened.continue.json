@@ -1,0 +1,18 @@
+{
+  "type": "term_opened",
+  "panel_id": "p-12",
+  "instance": "i-7f3a",
+  "out_gen": 3,
+  "mode": "continue",
+  "start": 35406,
+  "cols": 80,
+  "rows": 24,
+  "alive": true,
+  "owner": {
+    "owner_gen": 2,
+    "holder": "you"
+  },
+  "input": {
+    "open": true
+  }
+}

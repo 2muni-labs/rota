@@ -1,0 +1,27 @@
+{
+  "type": "layout_result",
+  "request_id": "r-0012",
+  "result": "rejected",
+  "code": "layout_conflict",
+  "conflicts": [
+    "p-12"
+  ],
+  "current": {
+    "version": 42,
+    "panels": {
+      "p-12": {
+        "kind": "terminal",
+        "ref": {
+          "target": "rota",
+          "instance": "i-7f3a"
+        },
+        "x": 0,
+        "y": 0,
+        "w": 720,
+        "h": 480,
+        "z": 3,
+        "rev": 5
+      }
+    }
+  }
+}
