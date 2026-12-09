@@ -9,10 +9,15 @@ Measure again after a macOS update (execution design, chapter 6).
 """
 
 import os
+import re
+import shutil
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+import rota
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 FAKE_ENV = "ROTA_FAKE_SANDBOX_EXEC"
@@ -249,7 +254,49 @@ def wrap_workspace(
     argv: Sequence[str], box: WorkspaceSandbox, *, executable: str
 ) -> list[str]:
     """Return argv run under WORKSPACE_PROFILE with box as its parameters."""
-    raise NotImplementedError
+    paths = [
+        ("PYTHON_EXE", box.python_exe),
+        ("PYTHON_REAL", box.python_real),
+        ("PYTHON_ENV", box.python_env),
+        ("PYTHON_BASE", box.python_base),
+        ("PACKAGE", box.package),
+        ("TMUX", box.tmux),
+        ("TMUX_REAL", box.tmux_real),
+        ("TMUX_PREFIX", box.tmux_prefix),
+        ("CERT_FILE", box.cert_file),
+        ("KEY_FILE", box.key_file),
+        ("ALLOW_LIST", box.allow_list),
+        ("TAILSCALE_PROOF", box.tailscale_proof),
+        ("STATE_DIR", box.state_dir),
+        ("TMUX_SOCKET", box.tmux_socket),
+    ]
+    for name, path in paths:
+        if not isinstance(path, Path) or not path.is_absolute():
+            raise SandboxError(f"작업공간 샌드박스 경로가 절대 경로가 아닙니다: {name}")
+    for name, port in (("LISTEN", box.listen_port), ("LOCALAPI", box.localapi_port)):
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise SandboxError(f"작업공간 샌드박스 포트가 잘못되었습니다: {name}")
+    params = [f"{name}={path}" for name, path in paths]
+    params.append(f"LISTEN=*:{box.listen_port}")
+    params.append(f"LOCALAPI=localhost:{box.localapi_port}")
+    wrapped = [executable, "-p", WORKSPACE_PROFILE]
+    for param in params:
+        wrapped += ["-D", param]
+    return [*wrapped, *argv]
+
+
+def _localapi(tailscale_dir: Path) -> tuple[int, str]:
+    """Return the LocalAPI port and its link text from tailscale_dir/ipnport."""
+    try:
+        text = os.readlink(tailscale_dir / "ipnport")
+    except OSError as exc:
+        raise SandboxError("Tailscale LocalAPI 포트 링크를 읽지 못했습니다") from exc
+    if re.fullmatch(r"[0-9]{1,5}", text, flags=re.ASCII) is None:
+        raise SandboxError("Tailscale LocalAPI 포트 링크의 형식이 잘못되었습니다")
+    port = int(text)
+    if not 1 <= port <= 65535:
+        raise SandboxError("Tailscale LocalAPI 포트가 범위를 벗어났습니다")
+    return port, text
 
 
 def workspace_sandbox(
@@ -263,4 +310,35 @@ def workspace_sandbox(
     tmux: str | None = None,
 ) -> WorkspaceSandbox:
     """Collect the profile parameters outside the sandbox, for rota workspace serve."""
-    raise NotImplementedError
+    found = shutil.which("tmux") if tmux is None else tmux
+    if not found or not Path(found).is_absolute():
+        raise SandboxError("tmux의 절대 경로를 찾지 못했습니다")
+    tmux_path = Path(found)
+    tmux_prefix = tmux_path.parent.parent.resolve()
+    private = [rota_home.resolve(), Path.home().resolve()]
+    if tmux_prefix == Path("/") or any(
+        tmux_prefix == path or tmux_prefix in path.parents for path in private
+    ):
+        raise SandboxError("tmux 설치 접두사가 너무 넓습니다")
+    localapi_port, link = _localapi(tailscale_dir)
+    state = rota_home / "workspace"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state_dir = state.resolve()
+    return WorkspaceSandbox(
+        python_exe=Path(sys.executable),
+        python_real=Path(os.path.realpath(sys.executable)),
+        python_env=Path(sys.prefix).resolve(),
+        python_base=Path(sys.base_prefix).resolve(),
+        package=Path(rota.__file__).resolve().parent.parent,
+        tmux=tmux_path,
+        tmux_real=Path(os.path.realpath(tmux_path)),
+        tmux_prefix=tmux_prefix,
+        cert_file=cert_file,
+        key_file=key_file,
+        allow_list=allow_list,
+        tailscale_proof=tailscale_dir / f"sameuserproof-{link}",
+        state_dir=state_dir,
+        tmux_socket=state_dir / "tmux.sock",
+        listen_port=listen_port,
+        localapi_port=localapi_port,
+    )

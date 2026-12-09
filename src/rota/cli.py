@@ -38,6 +38,7 @@ from rota import (
     roadmap,
     runner,
     runtime_migration,
+    sandbox,
     scheduler,
     selfcheck,
     service,
@@ -915,7 +916,23 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
         str(workspace.allow_list),
     ]
     try:
-        os.execv(sys.executable, argv)
+        box = sandbox.workspace_sandbox(
+            rota_home=rota_home,
+            cert_file=workspace.cert_file,
+            key_file=workspace.key_file,
+            allow_list=workspace.allow_list,
+            listen_port=workspace.port,
+        )
+        exe = sandbox.executable()
+        wrapped = sandbox.wrap_workspace(argv, box, executable=exe)
+    except sandbox.SandboxError as exc:
+        return 64, {
+            "ok": False,
+            "error": "refused",
+            "message": f"작업공간 서버 샌드박스를 준비하지 못했습니다: {exc}",
+        }
+    try:
+        os.execv(exe, wrapped)
     except OSError as exc:
         return 70, {
             "ok": False,
