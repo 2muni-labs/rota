@@ -16,6 +16,22 @@ class DispatchError(Exception):
     """A task cannot be dispatched as it stands."""
 
 
+class CollectError(DispatchError):
+    """The test commit fails the target's collect command (ADR 0054)."""
+
+
+COLLECT_TIMEOUT_SEC = 300
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CollectResult:
+    """Outcome of the collect command run on a test commit."""
+
+    ok: bool
+    error: str | None
+    log_path: str
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     """Where a judged task ended up. waiting_for is empty when it is reserved."""
@@ -278,8 +294,12 @@ def dispatch(
     limits: Limits,
     ttl_min: int,
     now: datetime | None = None,
+    collect: Callable[[Path], CollectResult] | None = None,
 ) -> Decision:
-    """Record a prepared task's test commit, then judge it."""
+    """Record a prepared task's test commit, then judge it.
+
+    collect checks the test commit first; its failure leaves the task untouched.
+    """
     task = store.get_task(conn, spec.id)
     if task is None:
         raise store.TaskNotFoundError(spec.id)
@@ -298,6 +318,14 @@ def dispatch(
                 f"Task {spec.id} needs exactly one test commit, found {len(commits)}"
             )
         test_sha = commits[0]
+        if collect is not None:
+            # Outside the transaction: the command can run for minutes.
+            result = collect(Path(task.worktree))
+            if not result.ok:
+                raise CollectError(
+                    f"Task {spec.id} test commit fails to collect ({result.error}); "
+                    f"log: {result.log_path}"
+                )
     if now is None:
         now = datetime.now(UTC)
     with store.transaction(conn):

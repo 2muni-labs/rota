@@ -531,6 +531,7 @@ NEEDS_HUB = [
     ("update", TASK),
     ("close", TASK),
     ("discard", TASK),
+    ("dispatch", TASK),
 ]
 
 
@@ -559,7 +560,6 @@ def test_other_commands_work_without_the_hub(
     monkeypatch.delenv("ROTA_FAKE_AGENTS")
     assert rota("status")[0] == 0
     assert rota("next")[0] == 0
-    assert rota("dispatch", TASK)[0] == 0
 
 
 # Fake mode
@@ -776,6 +776,99 @@ def test_dispatch_refuses_a_reserved_task(rota: Call, env: Env) -> None:
     reserve(rota, env)
     assert_error(rota("dispatch", TASK), USAGE, "refused")
     assert state_of(env) is TaskState.RESERVED
+
+
+# dispatch collect check (ADR 0054, m-dispatch-collect)
+
+COLLECT_COMMAND = ".venv/bin/python -m pytest --collect-only -q -n0"
+
+
+class FakeSandbox:
+    """Stand in for gate.run_sandboxed and record each call."""
+
+    def __init__(self, *, ok: bool) -> None:
+        self.ok = ok
+        self.calls: list[tuple[list[str], Path, Path, int | None]] = []
+
+    def __call__(
+        self,
+        argv: list[str],
+        worktree: Path,
+        log_path: Path,
+        *,
+        timeout_sec: int | None = None,
+    ) -> gate.SandboxRunReport:
+        self.calls.append((list(argv), Path(worktree), Path(log_path), timeout_sec))
+        return gate.SandboxRunReport(
+            ok=self.ok,
+            error=None if self.ok else "command_failed",
+            exit_code=0 if self.ok else 2,
+            detail=None if self.ok else "collect failed",
+            changed=(),
+            log_path=str(log_path),
+        )
+
+
+def set_collect_command(env: Env, command: str) -> None:
+    targets = env.hub / "targets.toml"
+    text = targets.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    targets.write_text(
+        text + f"collect_command = {json.dumps(command)}\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_runs_the_collect_command_in_the_sandbox_and_reserves(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_collect_command(env, COLLECT_COMMAND)
+    worktree = prepare(rota, env)
+    commit_tests(worktree)
+    fake = FakeSandbox(ok=True)
+    monkeypatch.setattr(gate, "run_sandboxed", fake)
+    code, data = rota("dispatch", TASK, unchecked=True)
+    assert code == 0, data
+    assert data["state"] == "reserved"
+    assert fake.calls == [
+        (
+            [".venv/bin/python", "-m", "pytest", "--collect-only", "-q", "-n0"],
+            worktree,
+            env.paths.logs / f"{TASK}.collect.log",
+            300,
+        )
+    ]
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_refuses_when_the_collect_command_fails(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_collect_command(env, COLLECT_COMMAND)
+    worktree = prepare(rota, env)
+    commit_tests(worktree)
+    fake = FakeSandbox(ok=False)
+    monkeypatch.setattr(gate, "run_sandboxed", fake)
+    result = rota("dispatch", TASK, unchecked=True)
+    assert_error(result, USAGE, "refused")
+    message = str(result[1]["message"])
+    assert "fails to collect (command_failed)" in message
+    assert str(env.paths.logs / f"{TASK}.collect.log") in message
+    assert len(fake.calls) == 1
+    assert state_of(env) is TaskState.PREPARED
+
+
+@pytest.mark.usefixtures("target")
+def test_dispatch_without_a_collect_command_runs_no_sandbox(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit_tests(prepare(rota, env))
+    fake = FakeSandbox(ok=False)
+    monkeypatch.setattr(gate, "run_sandboxed", fake)
+    code, data = rota("dispatch", TASK, unchecked=True)
+    assert code == 0, data
+    assert data["state"] == "reserved"
+    assert fake.calls == []
 
 
 @pytest.mark.usefixtures("target")

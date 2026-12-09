@@ -1429,3 +1429,26 @@ def test_a_notify_table_is_not_an_obsolete_key(tmp_path: Path) -> None:
     settings = load_config(tmp_path)
     assert settings.notify_config_obsolete is True
     assert settings.obsolete_config_keys == ()
+
+
+# collect_command (ADR 0054, m-dispatch-collect)
+
+
+def test_collect_command_is_loaded(tmp_path: Path) -> None:
+    text = VALID_TARGET + 'collect_command = "npm test -- --listTests"\n'
+    target = load_targets(write(tmp_path / "targets.toml", text))["sample-app"]
+    assert target.collect_command == "npm test -- --listTests"
+
+
+def test_collect_command_is_optional_and_none_by_default(tmp_path: Path) -> None:
+    target = load_targets(write(tmp_path / "targets.toml", VALID_TARGET))["sample-app"]
+    assert target.collect_command is None
+    names = [f.name for f in dataclasses.fields(Target)]
+    assert names[names.index("lint_command") + 1] == "collect_command"
+
+
+@pytest.mark.parametrize("value", ['""', '"   "', "1", '["pytest"]', "true"])
+def test_an_invalid_collect_command_raises(tmp_path: Path, value: str) -> None:
+    text = VALID_TARGET + f"collect_command = {value}\n"
+    with pytest.raises(ConfigError, match="collect_command"):
+        load_targets(write(tmp_path / "targets.toml", text))
