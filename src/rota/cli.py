@@ -4,6 +4,7 @@ import argparse
 import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -296,6 +297,7 @@ def _environment(
         "open",
         "selfcheck",
         "prepare",
+        "dispatch",
         "run",
         "gate",
         "pr",
@@ -1432,10 +1434,26 @@ def _command(
         return 0, _kill(conn, task_id, paths)
     if command in {"dispatch", "retry", "resume"}:
         if command == "dispatch":
+            collect = None
+            collect_command = target.collect_command
+            if collect_command is not None:
+
+                def collect(worktree: Path) -> scheduler.CollectResult:
+                    report = gate.run_sandboxed(
+                        shlex.split(collect_command),
+                        worktree,
+                        paths.logs / f"{task_id}.collect.log",
+                        timeout_sec=scheduler.COLLECT_TIMEOUT_SEC,
+                    )
+                    return scheduler.CollectResult(
+                        ok=report.ok, error=report.error, log_path=report.log_path
+                    )
+
             decision = scheduler.dispatch(
                 conn,
                 _load_spec(paths, task_id),
                 **scheduling,
+                collect=collect,
             )
         elif command == "retry":
             decision = lifecycle.retry_task(conn, task_id, paths=paths, **scheduling)
