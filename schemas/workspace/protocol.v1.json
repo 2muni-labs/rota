@@ -53,7 +53,9 @@
         "resyncing",
         "unsupported_terminal_state",
         "layout_conflict",
-        "layout_invalid"
+        "layout_invalid",
+        "instance_unknown",
+        "terminal_unavailable"
       ],
       "description": "Rejection and error codes (technical design 4.15, messages)."
     },

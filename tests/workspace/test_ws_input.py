@@ -281,6 +281,16 @@ def test_a_failed_audit_write_is_remembered_and_never_raises(
     assert not world.audit_dir.exists()  # nothing written after a failure
 
 
+def test_any_error_while_auditing_is_a_failure_and_never_raises(
+    world: World,
+) -> None:
+    log = AuditLog(world.audit_dir, now=lambda: NOW)
+    log.record({"n": object()})  # not JSON: a TypeError, not an OSError
+    assert log.failed is True
+    log.record({"n": 2})
+    assert not world.audit_dir.exists()
+
+
 def test_a_partial_audit_write_is_a_failure(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

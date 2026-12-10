@@ -356,7 +356,7 @@ def test_a_failed_save_sends_nothing(
         {"type": "term_close"},
     ],
 )
-def test_terminal_messages_are_not_taken_yet(
+def test_malformed_terminal_messages_are_bad_messages(
     world: World, message: dict[str, object]
 ) -> None:
     client = join(world, 1)

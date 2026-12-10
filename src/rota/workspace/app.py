@@ -7,12 +7,13 @@ dedicated tmux socket. Terminal messages are wired by m-ws-wire.
 """
 
 import asyncio
+from collections.abc import Callable, Hashable
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
-from rota.workspace import contract, server, state, tmux
+from rota.workspace import contract, server, state, terminal, tmux
 from rota.workspace import input as input_lock
 
 TERMINAL_POLL: Final = 1.0
@@ -47,6 +48,51 @@ def _instance(server_pid: int, window_id: str, pane_id: str, end: str) -> str:
     return f"i-{server_pid}-{window_id.lstrip('@')}-{pane_id.lstrip('%')}-{end}"
 
 
+class PaneLike(Protocol):
+    @property
+    def session(self) -> terminal.Session: ...
+    def start(self) -> terminal.Session: ...
+    def open(
+        self, key: Hashable, panel_id: str, resume: tuple[int, int] | None
+    ) -> None: ...
+    def ack(self, key: Hashable, out_gen: int, applied: int) -> None: ...
+    def close(self, key: Hashable) -> None: ...
+    def resize(self, cols: int, rows: int) -> None: ...
+    def write(self, data: bytes) -> int: ...
+    def tick(self) -> None: ...
+    def stop(self) -> None: ...
+
+
+class TerminalHost(Protocol):
+    def verify(self) -> None: ...
+    def terminal(
+        self,
+        pane_id: str,
+        *,
+        send: Callable[[list[terminal.Send]], None],
+        access: terminal.Access,
+    ) -> PaneLike: ...
+
+
+class TmuxHost:
+    """Pane terminals on the dedicated tmux socket."""
+
+    def __init__(self, tmux: tmux.Tmux) -> None:
+        raise NotImplementedError
+
+    def verify(self) -> None:
+        raise NotImplementedError
+
+    def terminal(
+        self,
+        pane_id: str,
+        *,
+        send: Callable[[list[terminal.Send]], None],
+        access: terminal.Access,
+    ) -> terminal.PaneTerminal:
+        raise NotImplementedError
+
+
 class WorkspaceApp:
     def __init__(
         self,
@@ -54,7 +100,12 @@ class WorkspaceApp:
         view: contract.ContractView,
         panes: PaneLister,
         lock: LockSource,
+        *,
+        host: TerminalHost | None = None,
+        audit: input_lock.AuditLog | None = None,
     ) -> None:
+        self._host = host
+        self._audit = audit
         self._workspace = workspace
         self._view = view
         self._panes = panes
@@ -103,6 +154,9 @@ class WorkspaceApp:
             client.send(server.error_message("bad_message", "not supported yet"))
         else:
             client.send(server.error_message("bad_message", "not supported"))
+
+    def open_instances(self) -> list[str]:
+        raise NotImplementedError
 
     def on_close(self, client: server.Client) -> None:
         self._clients.pop(client.conn_gen, None)

@@ -1589,6 +1589,21 @@ def test_recheck_closes_a_revoked_device_with_4000(tmp_path: Path) -> None:
     run(tmp_path, scenario, app=app)
 
 
+@pytest.mark.parametrize("access", ["view", "input"])
+def test_recheck_closes_a_device_whose_access_changed(
+    tmp_path: Path, access: str
+) -> None:
+    async def scenario(h: Harness) -> None:
+        client = await h.ws()
+        await greet(client)
+        changed = "view" if access == "input" else "input"
+        write_allow(h.allow, (NODE, "ipad", changed))
+        await h.server.recheck_once()
+        assert await client.recv_close() == 4000
+
+    run(tmp_path, scenario, devices=((NODE, "ipad", access),))
+
+
 def test_recheck_also_covers_a_connection_before_hello(tmp_path: Path) -> None:
     async def scenario(h: Harness) -> None:
         client = await h.ws()
@@ -2066,6 +2081,34 @@ def test_main_reports_a_credentials_failure_with_64(
     monkeypatch.setattr(auth, "read_credentials", fail)
     assert module.main(ARGS) == 64  # type: ignore[attr-defined]
     assert capsys.readouterr().err.startswith("rota workspace: ")
+
+
+@pytest.mark.parametrize(
+    ("errors", "code"),
+    [
+        ([RuntimeError("relay gone")], 70),
+        ([OSError("relay gone"), ServerConfigError("bad")], 70),
+        ([ServerConfigError("relay gone")], 64),
+        ([ServerConfigError("relay gone"), auth.WhoisError("no LocalAPI")], 64),
+    ],
+)
+@pytest.mark.usefixtures("fake_build")
+def test_main_reports_a_background_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    errors: list[Exception],
+    code: int,
+) -> None:
+    module = main_module()
+
+    async def serve(
+        cfg: ServerConfig, *, app: object = None, background: tuple = ()
+    ) -> None:
+        raise ExceptionGroup("serve", [ExceptionGroup("inner", errors)])
+
+    monkeypatch.setattr(server, "serve", serve)
+    assert module.main(ARGS) == code  # type: ignore[attr-defined]
+    assert capsys.readouterr().err == "rota workspace: relay gone\n"
 
 
 @pytest.mark.usefixtures("fake_build")
