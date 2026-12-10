@@ -551,6 +551,9 @@ class PtySource:
             self._release()
             self._on_exit()
 
+    def reap(self) -> bool:
+        raise NotImplementedError
+
     def resize(self, cols: int, rows: int) -> None:
         if self._master is None:
             return
@@ -617,6 +620,10 @@ class PaneTerminal:
         if self._session is None:
             raise RuntimeError("PaneTerminal.start() has not run")
         return self._session
+
+    @property
+    def unreaped(self) -> int:
+        raise NotImplementedError
 
     def _emit(self, sends: list[Send]) -> None:
         if sends:
