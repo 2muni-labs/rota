@@ -188,10 +188,16 @@ class _Sub:
     resync_end: int | None = None
     missed: bool = False
     expired: bool = False
+    # Opened on an ended instance whose seed is gone: no output follows.
+    ended_view: bool = False
 
     @property
     def opened(self) -> bool:
-        return self.live or self.expired
+        return self.live or self.expired or self.ended_view
+
+    @property
+    def waiting(self) -> bool:
+        return not (self.live or self.expired or self.ended_view)
 
 
 class Session:
@@ -342,6 +348,12 @@ class Session:
             self._subs[key] = sub
             opened = self._opened(key, sub, "seed", 0, resume is not None)
             return [opened, *self._pump(key, sub)]
+        if not self.alive:
+            # No new generation comes for an ended instance (its last screen is
+            # read-only), so answer now: the parser resets and no bytes follow.
+            sub = _Sub(panel_id, live=False, ended_view=True)
+            self._subs[key] = sub
+            return [self._opened(key, sub, "seed", log.end, True)]
         self._subs[key] = _Sub(panel_id, live=False, missed=resume is not None)
         return []
 
@@ -383,7 +395,11 @@ class Session:
         return out
 
     def wants_generation(self) -> bool:
-        if not any(not sub.live for sub in self._subs.values()):
+        if not self.alive:
+            return False
+        if not any(
+            sub.live is False and not sub.ended_view for sub in self._subs.values()
+        ):
             return False
         return self._monotonic() - self._gen_started >= self._regen_interval
 
@@ -393,7 +409,9 @@ class Session:
         self._gen_started = self._monotonic()
         out: list[Send] = []
         for key, sub in self._subs.items():
-            fresh = not sub.live and not sub.expired
+            if sub.ended_view:
+                continue
+            fresh = sub.waiting
             if not fresh:
                 reason = "cursor_expired" if sub.expired else "new_generation"
                 out.append(self._reset(key, reason))
@@ -416,7 +434,15 @@ class Session:
             return []
         self.alive = False
         self.ended_at = ended_at
-        return self._statuses()
+        out: list[Send] = []
+        for key, sub in self._subs.items():
+            if sub.waiting:
+                # It waited for a new generation that will not come.
+                sub.ended_view = True
+                out.append(self._opened(key, sub, "seed", self._log.end, True))
+            else:
+                out.append(self._status(key))
+        return out
 
     def status(self) -> list[Send]:
         return self._statuses()

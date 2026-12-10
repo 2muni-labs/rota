@@ -819,6 +819,100 @@ def test_an_ended_instance_stays_readable(clock: Clock, access: FakeAccess) -> N
     assert opened["input"] == closed("instance_ended")
 
 
+def test_an_ended_instance_answers_a_subscriber_it_cannot_seed(
+    clock: Clock, access: FakeAccess
+) -> None:
+    session = make(clock, access, retain=4)
+    session.open("a", "p-1", None)
+    session.feed(b"012345")  # the generation start is gone
+    session.end("2026-12-10T06:00:00Z")
+    clock.mono = 10.0
+    sends = session.open("late", "p-2", None)
+    assert messages(sends, "late") == [
+        {
+            "type": "term_opened",
+            "panel_id": "p-2",
+            "instance": INSTANCE,
+            "out_gen": 1_000,
+            "mode": "seed",
+            "start": 6,
+            "missed_before": True,
+            "cols": 80,
+            "rows": 24,
+            "alive": False,
+            "ended_at": "2026-12-10T06:00:00Z",
+            "owner": {"owner_gen": 1, "holder": "you"},
+            "input": closed("instance_ended"),
+        }
+    ]
+    assert frames(sends, "late") == []
+    assert session.wants_generation() is False
+    # No middle bytes go into its empty parser, now or later.
+    assert frames(session.feed(b"6"), "late") == []
+    assert session.ack("late", 1_000, 6) == []
+    assert session.subscriber_count == 2
+    [status] = messages(session.status(), "late")
+    assert status["alive"] is False
+
+
+def test_ending_answers_subscribers_that_waited_for_a_generation(
+    clock: Clock, access: FakeAccess
+) -> None:
+    session = make(clock, access, retain=4)
+    session.open("a", "p-1", None)
+    session.feed(b"012345")
+    session.open("late", "p-2", None)
+    session.open("back", "p-3", (999, 2))
+    assert session.wants_generation() is False  # within REGEN_INTERVAL
+    sends = session.end("2026-12-10T06:00:00Z")
+    assert [send.key for send in sends] == ["a", "late", "back"]
+    [a] = messages(sends, "a")
+    [late] = messages(sends, "late")
+    [back] = messages(sends, "back")
+    assert (a["type"], a["alive"]) == ("term_status", False)
+    for opened, panel in ((late, "p-2"), (back, "p-3")):
+        assert (opened["type"], opened["panel_id"], opened["mode"]) == (
+            "term_opened",
+            panel,
+            "seed",
+        )
+        assert (opened["start"], opened["missed_before"], opened["alive"]) == (
+            6,
+            True,
+            False,
+        )
+    clock.mono = 10.0
+    assert session.wants_generation() is False
+    assert session.end("2026-12-10T07:00:00Z") == []
+
+
+def test_an_expired_subscriber_of_an_ended_instance_wants_no_generation(
+    clock: Clock, access: FakeAccess
+) -> None:
+    session = make(clock, access, retain=4, window=2)
+    session.open("a", "p-1", None)
+    session.feed(b"0123456789")  # a's next byte (2) is gone
+    session.end("2026-12-10T06:00:00Z")
+    clock.mono = 10.0
+    assert session.wants_generation() is False
+
+
+def test_an_ended_instance_still_seeds_while_its_start_is_kept(
+    clock: Clock, access: FakeAccess
+) -> None:
+    session = make(clock, access)
+    session.feed(b"bye")
+    session.end("2026-12-10T06:00:00Z")
+    sends = session.open("b", "p-2", None)
+    [opened] = messages(sends, "b")
+    assert (opened["mode"], opened["start"], opened["missed_before"]) == (
+        "seed",
+        0,
+        False,
+    )
+    assert payload(sends, "b") == b"bye"
+
+
 def test_status_tells_every_opened_subscriber(clock: Clock, access: FakeAccess) -> None:
     session = make(clock, access, retain=2)
     session.open("a", "p-1", None)
@@ -1425,6 +1519,14 @@ def test_an_ended_pane_is_never_attached_again(
         for batch in panes.sent[count:]
         for message in messages(batch)
     )
+    # The late subscriber is answered at once instead of waiting forever.
+    late = [m for batch in panes.sent[count:] for m in messages(batch, "late")]
+    assert late and all(m["type"] == "term_opened" for m in late)
+    assert {(m["alive"], m["mode"], m["missed_before"]) for m in late} == {
+        (False, "seed", True)
+    }
+    assert all(m["input"] == closed("instance_ended") for m in late)
+    assert all(frames(batch, "late") == [] for batch in panes.sent[count:])
 
 
 def test_a_pane_dead_at_start_is_never_attached_again(
