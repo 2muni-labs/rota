@@ -14,7 +14,7 @@ import itertools
 import json
 import re
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -759,7 +759,12 @@ class Server:
             await self.recheck_once()
 
 
-async def serve(config: ServerConfig, *, app: Application | None = None) -> None:
+async def serve(
+    config: ServerConfig,
+    *,
+    app: Application | None = None,
+    background: Sequence[Callable[[], Awaitable[None]]] = (),
+) -> None:
     address = check_bind_address(config.address)
     host = check_host(config.host)
     port = check_port(config.port)

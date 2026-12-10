@@ -1,0 +1,21 @@
+{
+  "type": "event",
+  "stream_gen": 3,
+  "seq": 8,
+  "kind": "terminals",
+  "target": "rota",
+  "terminals": [
+    {
+      "instance": "i-85455-0-0-85456",
+      "target": "rota",
+      "label": "main",
+      "dead": false
+    },
+    {
+      "instance": "i-85455-1-1-85470",
+      "target": "rota",
+      "label": "log",
+      "dead": true
+    }
+  ]
+}

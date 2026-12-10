@@ -1,0 +1,24 @@
+{
+  "type": "contract_snapshot",
+  "connected": true,
+  "stale_since": null,
+  "disabled": {},
+  "items": {
+    "status": {
+      "": {
+        "ok": true,
+        "schema_version": 1,
+        "tasks": [],
+        "blocked_chains": [],
+        "paused": []
+      }
+    },
+    "roadmap": {
+      "rota": {
+        "ok": true
+      }
+    }
+  },
+  "events": [],
+  "cursor": 0
+}

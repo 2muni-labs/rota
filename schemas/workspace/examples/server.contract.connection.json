@@ -1,0 +1,13 @@
+{
+  "type": "contract",
+  "changes": [
+    {
+      "kind": "connection",
+      "key": null,
+      "data": {
+        "connected": false,
+        "stale_since": "2026-12-10T12:00:00+00:00"
+      }
+    }
+  ]
+}

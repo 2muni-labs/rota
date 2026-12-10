@@ -116,6 +116,14 @@ def test_serve_execs_the_server_module_under_the_sandbox(
         "/etc/rota/ws.key",
         "--allow-list",
         "/var/rota/devices.json",
+        "--tmux",
+        "/opt/local/bin/tmux",
+        "--tmux-socket",
+        "/home/u/.rota/workspace/tmux.sock",
+        "--relay-socket",
+        "/home/u/.rota/relay/relay.sock",
+        "--state-dir",
+        "/home/u/.rota/workspace",
     ]
     assert execs == [
         (SANDBOX_EXE, sandbox.wrap_workspace(server, BOX, executable=SANDBOX_EXE))
