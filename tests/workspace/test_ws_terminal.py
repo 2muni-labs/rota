@@ -1392,6 +1392,49 @@ def test_resize_sets_the_size_of_the_pty(
     assert len(pty.winsizes) == 2
 
 
+def test_write_goes_to_the_pty_master(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    written: list[tuple[int, bytes]] = []
+
+    def write(fd: int, data: bytes) -> int:
+        written.append((fd, data))
+        return 3
+
+    source = pty.source(loop, write=write)
+    source.start()
+    assert source.write(b"hello") == 3
+    assert written == [(pty.master, b"hello")]
+    source.close()
+
+
+def test_write_passes_on_a_blocked_pty(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    def write(fd: int, data: bytes) -> int:
+        raise BlockingIOError
+
+    source = pty.source(loop, write=write)
+    source.start()
+    with pytest.raises(BlockingIOError):
+        source.write(b"x")
+    source.close()
+
+
+def test_write_without_a_pty_is_an_os_error(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    written: list[bytes] = []
+    source = pty.source(loop, write=lambda fd, data: written.append(data) or 1)
+    with pytest.raises(OSError):
+        source.write(b"x")  # never started
+    source.start()
+    source.close()
+    with pytest.raises(OSError):
+        source.write(b"x")  # closed
+    assert written == []
+
+
 def test_close_stops_the_client_and_never_reports_an_exit(
     pty: Pty, loop: asyncio.AbstractEventLoop
 ) -> None:
@@ -1488,6 +1531,10 @@ class FakeSource:
     def resize(self, cols: int, rows: int) -> None:
         self.sizes.append((cols, rows))
 
+    def write(self, data: bytes) -> int:
+        self.world.writes.append(data)
+        return len(data) if self.world.write_size is None else self.world.write_size
+
     def reap(self) -> bool:
         self.reaps += 1
         return self.done
@@ -1512,6 +1559,8 @@ class Panes:
     sent: list[list[Send]] = field(default_factory=list)
     log: list[tuple[str, int]] = field(default_factory=list)
     start_error: Exception | None = None
+    writes: list[bytes] = field(default_factory=list)
+    write_size: int | None = None
 
     def source(self, argv: list[str], **kwargs: object) -> FakeSource:
         return FakeSource(self, argv, **kwargs)
@@ -1814,6 +1863,39 @@ def test_a_client_that_cannot_start_is_tried_again_later(
     pane.tick()
     assert len(panes.sources) == 2 and panes.sources[1].started
     assert messages(panes.sent[-1], "a")[0]["reason"] == "new_generation"
+
+
+def test_write_goes_to_the_attached_client(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    assert pane.write(b"ls\r") == 3
+    panes.write_size = 1
+    assert pane.write(b"ab") == 1
+    assert panes.writes == [b"ls\r", b"ab"]
+
+
+def test_write_without_a_client_is_an_os_error(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    panes.sources[0].exit()
+    with pytest.raises(OSError):
+        pane.write(b"x")
+    assert panes.writes == []
+
+
+def test_write_to_an_ended_pane_is_an_os_error(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    panes.tmux.current = identity(dead=True)
+    pane = panes.make(loop)
+    pane.start()
+    with pytest.raises(OSError):
+        pane.write(b"x")
+    assert panes.writes == []
 
 
 def test_close_and_stop(panes: Panes, loop: asyncio.AbstractEventLoop) -> None:

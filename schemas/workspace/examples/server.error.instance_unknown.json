@@ -1,0 +1,5 @@
+{
+  "type": "error",
+  "code": "instance_unknown",
+  "message": "the instance is not in the terminal list"
+}

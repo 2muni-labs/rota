@@ -68,6 +68,8 @@ ERROR_CODES = (
     "unsupported_terminal_state",
     "layout_conflict",
     "layout_invalid",
+    "instance_unknown",
+    "terminal_unavailable",
 )
 STATIC_ROOT = Path(__file__).parent / "client"
 CONTENT_TYPES: Mapping[str, str] = {
@@ -748,7 +750,14 @@ class Server:
     async def recheck_once(self) -> None:
         allow = self.allow_list.current()
         stable = {gen: c.device.stable_id for gen, c in self._clients.items()}
-        for conn_gen in auth.recheck(stable, allow):
+        revoked = set(auth.recheck(stable, allow))
+        for conn_gen, client in self._clients.items():
+            if conn_gen in revoked:
+                continue
+            device = allow.find(client.device.stable_id)
+            if device is not None and device.access != client.device.access:
+                revoked.add(conn_gen)
+        for conn_gen in sorted(revoked):
             client = self._clients.get(conn_gen)
             if client is not None:
                 client.close(websocket.CLOSE_REVOKED, "access revoked")
