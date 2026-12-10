@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Final
 
 import rota
+from rota.terminal import workspace_socket
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 FAKE_ENV = "ROTA_FAKE_SANDBOX_EXEC"
@@ -344,7 +345,7 @@ def workspace_sandbox(
         allow_list=allow_list.resolve(),
         tailscale_proof=tailscale_dir.resolve() / f"sameuserproof-{link}",
         state_dir=state_dir,
-        tmux_socket=state_dir / "tmux.sock",
+        tmux_socket=workspace_socket(rota_home.resolve()),
         relay_socket=rota_home.resolve() / "relay" / RELAY_SOCKET_NAME,
         listen_port=listen_port,
         localapi_port=localapi_port,

@@ -91,12 +91,50 @@ class PaneEntry:
 
     @property
     def instance_key(self) -> tuple[int, str, str, int | None]:
-        raise NotImplementedError
+        return (self.server_pid, self.window_id, self.pane_id, self.pane_pid)
+
+
+def _parse_pane_line(line: str) -> PaneEntry:
+    fields = line.split("\t")
+    if len(fields) != 7:
+        raise TmuxError("tmux list-panes answered an unexpected line")
+    server_pid, session, window_id, window_name, pane_id, pane_pid, dead = fields
+    if dead == "0":
+        pid_ok = _POSITIVE.fullmatch(pane_pid) is not None
+    elif dead == "1":
+        pid_ok = pane_pid == "" or _POSITIVE.fullmatch(pane_pid) is not None
+    else:
+        pid_ok = False
+    if (
+        not pid_ok
+        or _POSITIVE.fullmatch(server_pid) is None
+        or session == ""
+        or not _is_window(window_id)
+        or not _is_pane(pane_id)
+    ):
+        raise TmuxError("tmux list-panes answered an unexpected line")
+    return PaneEntry(
+        server_pid=int(server_pid),
+        session=session,
+        window_id=window_id,
+        window_name=window_name,
+        pane_id=pane_id,
+        pane_pid=int(pane_pid) if pane_pid else None,
+        dead=dead == "1",
+    )
 
 
 def parse_pane_list(stdout: bytes) -> list[PaneEntry]:
     """Parse the output of list-panes -a -F LIST_FORMAT."""
-    raise NotImplementedError
+    try:
+        text = stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise TmuxError("tmux list-panes answered non-UTF-8") from None
+    if text == "":
+        return []
+    if text.endswith("\n"):
+        text = text[:-1]
+    return [_parse_pane_line(line) for line in text.split("\n")]
 
 
 def run_subprocess(argv: Sequence[str], timeout: float) -> Completed:
@@ -146,6 +184,8 @@ def _tail_allowed(tail: tuple[str, ...]) -> bool:
             return _is_window(window) and _is_size(cols) and _is_size(rows)
         case ("attach-session", "-E", "-f", "ignore-size", "-t", window):
             return _is_window(window)
+        case ("list-panes", "-a", "-F", fmt):
+            return fmt == LIST_FORMAT
     return False
 
 
@@ -250,7 +290,16 @@ class Tmux:
 
     def list_panes(self) -> list[PaneEntry]:
         """Every pane on the dedicated socket; empty while no tmux server runs."""
-        raise NotImplementedError
+        done = self._run("list-panes", "-a", "-F", LIST_FORMAT)
+        if done.returncode == 0:
+            return parse_pane_list(done.stdout)
+        err = done.stderr
+        if err.startswith(b"no server running on ") or (
+            err.startswith(b"error connecting to ")
+            and b"(No such file or directory)" in err
+        ):
+            return []
+        raise TmuxError(f"tmux list-panes exited {done.returncode}")
 
     def attach_argv(self, window_id: str) -> list[str]:
         return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", window_id)
