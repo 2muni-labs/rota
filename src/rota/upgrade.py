@@ -205,9 +205,12 @@ def _resume_check(
         record = terminal.load_record(terminal.record_path(root))
         if record is None or record.session != expected_session:
             return None
+        tmux = [str(env.tmux)]
+        if record.socket is not None:
+            tmux.extend(["-S", record.socket])
         display = env.run(
             [
-                str(env.tmux),
+                *tmux,
                 "display-message",
                 "-p",
                 "-t",

@@ -4,9 +4,10 @@ import fcntl
 import json
 import os
 import re
+import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -50,12 +51,23 @@ def record_path(target_root: Path) -> Path:
 
 def workspace_socket(rota_home: Path) -> Path:
     """The dedicated tmux socket of workspace mode (ADR 0058)."""
-    raise NotImplementedError
+    return rota_home / "tmux" / "workspace.sock"
 
 
 def ensure_socket_dir(rota_home: Path) -> Path:
     """Create the socket directory with mode 0700 and return the socket path."""
-    raise NotImplementedError
+    socket = workspace_socket(rota_home)
+    directory = socket.parent
+    try:
+        # An existing entry is judged by lstat below, so a symlink is refused.
+        with suppress(FileExistsError):
+            directory.mkdir(mode=0o700, parents=True)
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise TerminalError(f"Socket directory is not a directory: {directory}")
+        directory.chmod(0o700)
+    except OSError as exc:
+        raise TerminalError(f"Cannot prepare the socket directory: {exc}") from exc
+    return socket
 
 
 def _valid_pane(pane: object) -> bool:
@@ -88,18 +100,26 @@ def load_record(path: Path) -> PaneRecord | None:
         or not all(_valid_pane(pane) for pane in data["created"])
     ):
         raise TerminalError("Invalid terminal record")
-    return PaneRecord(data["session"], data["main_pane"], tuple(data["created"]))
+    socket = data.get("socket")
+    if "socket" in data and not (isinstance(socket, str) and os.path.isabs(socket)):
+        raise TerminalError("Invalid terminal record socket")
+    return PaneRecord(
+        data["session"], data["main_pane"], tuple(data["created"]), socket
+    )
 
 
 def save_record(path: Path, record: PaneRecord) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = asdict(record)
+    if record.socket is None:
+        del data["socket"]
     temporary: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=path.parent, delete=False
         ) as stream:
             temporary = stream.name
-            json.dump(asdict(record), stream)
+            json.dump(data, stream)
             stream.write("\n")
         os.replace(temporary, path)
     finally:

@@ -278,7 +278,7 @@ def restore(
     rota: Path,
     rota_home: Path,
     run: Runner = run_command,
-    terminal: TerminalFactory = TmuxTerminal,
+    terminal: TerminalFactory = TmuxTerminal.from_record,
 ) -> RestoreReport:
     opened: list[str] = []
     already_open: list[str] = []
