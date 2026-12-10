@@ -1394,6 +1394,52 @@ def test_tick_ends_a_pane_that_is_gone_dead_or_replaced(
     assert len(panes.sent) == count
 
 
+@pytest.mark.parametrize(
+    "current",
+    [
+        TmuxError("tmux display-message exited 1"),
+        identity(dead=True),
+        identity(pane_pid=6000),
+    ],
+    ids=["gone", "dead", "another-process"],
+)
+def test_an_ended_pane_is_never_attached_again(
+    panes: Panes, loop: asyncio.AbstractEventLoop, current: object
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].data(b"x" * (terminal.RETAIN + 1))  # a's cursor expires
+    panes.tmux.current = current  # type: ignore[assignment]
+    pane.tick()
+    panes.sources[0].exit()
+    count = len(panes.sent)
+    for second in (1.0, 2.0, 10.0):
+        panes.clock.mono = second
+        pane.tick()
+        pane.open("late", "p-2", None)
+    assert len(panes.sources) == 1
+    assert pane.session.alive is False
+    assert all(
+        message["type"] != "term_reset"
+        for batch in panes.sent[count:]
+        for message in messages(batch)
+    )
+
+
+def test_a_pane_dead_at_start_is_never_attached_again(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    panes.tmux.current = identity(dead=True)
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].exit()
+    panes.clock.mono = 5.0
+    pane.tick()
+    assert len(panes.sources) == 1
+
+
 def test_tick_of_a_live_pane_sends_nothing(
     panes: Panes, loop: asyncio.AbstractEventLoop
 ) -> None:

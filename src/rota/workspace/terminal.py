@@ -650,6 +650,11 @@ class PaneTerminal:
 
     def _reattach(self) -> None:
         session = self.session
+        # An ended instance is read-only: its last screen stays, and no new
+        # client (which could attach to another process in the same window)
+        # or new generation replaces it.
+        if not session.alive:
+            return
         due = (
             self._source is None
             and session.subscriber_count > 0
