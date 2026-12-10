@@ -42,7 +42,11 @@ ACTIVE_STATES: Final = (
     TaskState.REVIEWING,
 )
 # The states that block a main session resume (m-handoff-reviewing).
-RESUME_BLOCKING_STATES: Final = ACTIVE_STATES
+RESUME_BLOCKING_STATES: Final = (
+    TaskState.RESERVED,
+    TaskState.RUNNING,
+    TaskState.GATING,
+)
 
 
 class UpgradeOutcome(StrEnum):
@@ -252,7 +256,7 @@ def _resume_check(
             return not_due
         if now - datetime.fromisoformat(wait[2]) < idle:
             return not_due
-        if store.list_tasks(conn, states=ACTIVE_STATES, target=target):
+        if store.list_tasks(conn, states=RESUME_BLOCKING_STATES, target=target):
             return not_due
         return "due"
     except Exception:
