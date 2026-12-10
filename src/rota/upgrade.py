@@ -41,6 +41,8 @@ ACTIVE_STATES: Final = (
     TaskState.GATING,
     TaskState.REVIEWING,
 )
+# The states that block a main session resume (m-handoff-reviewing).
+RESUME_BLOCKING_STATES: Final = ACTIVE_STATES
 
 
 class UpgradeOutcome(StrEnum):

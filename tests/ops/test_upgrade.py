@@ -30,6 +30,7 @@ from rota.upgrade import (
     INSTALL_TIMEOUT_SEC,
     PAUSE_REASON,
     RELEASE_AUTHOR,
+    RESUME_BLOCKING_STATES,
     TAG_PATTERN,
     UpgradeEnv,
     UpgradeOutcome,
@@ -374,6 +375,12 @@ def test_the_constants_match_the_design() -> None:
         TaskState.RUNNING,
         TaskState.GATING,
         TaskState.REVIEWING,
+    )
+    # reviewing has no rota process: only the next session can move it on
+    assert RESUME_BLOCKING_STATES == (
+        TaskState.RESERVED,
+        TaskState.RUNNING,
+        TaskState.GATING,
     )
     assert {outcome.value: code for outcome, code in EXIT_CODES.items()} == {
         "none": 0,

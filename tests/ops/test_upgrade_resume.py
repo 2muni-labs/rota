@@ -458,7 +458,7 @@ def test_waits_of_another_target_do_not_count(
 
 @pytest.mark.parametrize(
     "state",
-    [TaskState.RESERVED, TaskState.RUNNING, TaskState.GATING, TaskState.REVIEWING],
+    [TaskState.RESERVED, TaskState.RUNNING, TaskState.GATING],
 )
 def test_an_active_task_of_the_target_blocks_the_resume(
     world: World, runner: SessionRunner, state: TaskState
@@ -466,6 +466,16 @@ def test_an_active_task_of_the_target_blocks_the_resume(
     make_due(world, runner, "sample", "%3")
     add_task(world.conn, "m-a", state, "sample")
     assert due(world, runner) is False
+
+
+def test_a_reviewing_task_does_not_block_the_resume(
+    world: World, runner: SessionRunner
+) -> None:
+    # 12-10 05:11Z: a task left in reviewing waited for the next session,
+    # which never came (m-handoff-reviewing).
+    make_due(world, runner, "sample", "%3")
+    add_task(world.conn, "m-a", TaskState.REVIEWING, "sample")
+    assert due(world, runner) is True
 
 
 def test_an_active_task_of_another_target_does_not_block(
@@ -1060,6 +1070,14 @@ def test_a_bundle_end_still_waits_for_active_tasks(
     make_bundle_due(world, runner, "sample", "%3")
     add_task(world.conn, "m-a", TaskState.RUNNING, "sample")
     assert fresh(world, runner) is False
+
+
+def test_a_bundle_end_does_not_wait_for_a_reviewing_task(
+    world: World, runner: SessionRunner
+) -> None:
+    make_bundle_due(world, runner, "sample", "%3")
+    add_task(world.conn, "m-a", TaskState.REVIEWING, "sample")
+    assert fresh(world, runner) is True
 
 
 def test_resume_sessions_resumes_a_fresh_session_after_its_bundle_end(
