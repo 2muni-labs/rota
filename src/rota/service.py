@@ -98,7 +98,9 @@ def agent_plist(
             schedule = {"StartInterval": 60}
             uv = None
         case "rota.relay":
-            raise NotImplementedError
+            arguments = [str(rota), "relay", "serve"]
+            schedule = {"RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}}
+            uv = None
         case "rota.workspace":
             arguments = [str(rota), "workspace", "serve"]
             schedule = {"RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}}
@@ -177,7 +179,7 @@ def install(
                 failed=(f"{label} bootout {failure}",),
             )
         path = agents / f"{label}.plist"
-        if label == WORKSPACE_LABEL and not workspace:
+        if label in (RELAY_LABEL, WORKSPACE_LABEL) and not workspace:
             path.unlink(missing_ok=True)
             skipped.append(label)
             continue
@@ -241,12 +243,17 @@ def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
 
 def relay_kill_argv(uid: int) -> list[str]:
     """The launchctl command that stops the relay agent so KeepAlive restarts it."""
-    raise NotImplementedError
+    return [LAUNCHCTL, "kill", "TERM", f"gui/{uid}/{RELAY_LABEL}"]
 
 
 def restart_relay(*, uid: int, run: Runner = run_command) -> str:
     """Stop the contract relay so that launchd starts it again (KeepAlive)."""
-    raise NotImplementedError
+    try:
+        result = run(relay_kill_argv(uid))
+    except OSError, subprocess.SubprocessError:
+        return "failed"
+    # launchctl kill answers the same way for every label.
+    return workspace_restart_status(result.returncode)
 
 
 def uninstall(*, home: Path, uid: int, run: Runner = run_command) -> ServiceReport:

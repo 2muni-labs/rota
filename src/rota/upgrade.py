@@ -726,11 +726,10 @@ def run_resume_only(
         return _resume_report(conn, env, report, installed_at=installed_at)
 
 
-def _restart_workspace(env: UpgradeEnv) -> str:
-    """Stop the workspace server once so that launchd starts the new code."""
-    assert env.uid is not None
+def _restart_agent(env: UpgradeEnv, argv: list[str]) -> str:
+    """Stop a long-running agent once so that launchd starts the new code."""
     try:
-        result = env.run(service.workspace_kill_argv(env.uid), timeout=30)
+        result = env.run(argv, timeout=30)
     except OSError, subprocess.SubprocessError:
         return "failed"
     return service.workspace_restart_status(result.returncode)
@@ -802,7 +801,10 @@ def run_upgrade(
             outcome in (UpgradeOutcome.INSTALLED, UpgradeOutcome.ROLLED_BACK)
             and env.uid is not None
         ):
-            report = replace(report, workspace_restart=_restart_workspace(env))
+            # The relay first: the workspace server talks to it.
+            relay = _restart_agent(env, service.relay_kill_argv(env.uid))
+            server = _restart_agent(env, service.workspace_kill_argv(env.uid))
+            report = replace(report, relay_restart=relay, workspace_restart=server)
 
         if outcome in (UpgradeOutcome.NONE, UpgradeOutcome.INSTALLED) or (
             outcome == UpgradeOutcome.BUSY
