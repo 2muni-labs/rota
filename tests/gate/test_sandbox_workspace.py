@@ -271,7 +271,7 @@ def test_workspace_sandbox_collects_the_parameters(
         allow_list=Path("/var/rota/devices.json").resolve(),
         tailscale_proof=tailscale.resolve() / "sameuserproof-41112",
         state_dir=state,
-        tmux_socket=state / "tmux.sock",
+        tmux_socket=(tmp_path / "rota-home").resolve() / "tmux" / "workspace.sock",
         relay_socket=(tmp_path / "rota-home").resolve() / "relay" / "relay.sock",
         listen_port=9443,
         localapi_port=41112,

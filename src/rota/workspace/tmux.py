@@ -26,6 +26,10 @@ IDENTITY_FORMAT = (
     "#{pid}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
     "\t#{pane_width}\t#{pane_height}\t#{pane_dead}"
 )
+LIST_FORMAT = (
+    "#{pid}\t#{session_name}\t#{window_id}\t#{window_name}"
+    "\t#{pane_id}\t#{pane_pid}\t#{pane_dead}"
+)
 MAX_SIZE = 1000
 COMMAND_TIMEOUT = 5.0
 WINDOW_ID = re.compile(r"@(0|[1-9][0-9]{0,8})")
@@ -71,6 +75,28 @@ class PaneIdentity:
     @property
     def instance_key(self) -> tuple[int, str, str, int]:
         return (self.server_pid, self.window_id, self.pane_id, self.pane_pid)
+
+
+@dataclass(frozen=True)
+class PaneEntry:
+    """One line of the fixed list-panes -a listing (ADR 0058)."""
+
+    server_pid: int
+    session: str
+    window_id: str
+    window_name: str
+    pane_id: str
+    pane_pid: int | None
+    dead: bool
+
+    @property
+    def instance_key(self) -> tuple[int, str, str, int | None]:
+        raise NotImplementedError
+
+
+def parse_pane_list(stdout: bytes) -> list[PaneEntry]:
+    """Parse the output of list-panes -a -F LIST_FORMAT."""
+    raise NotImplementedError
 
 
 def run_subprocess(argv: Sequence[str], timeout: float) -> Completed:
@@ -222,6 +248,10 @@ class Tmux:
                 raise CommandRefused("window size out of range")
         self._run_ok("resize-window", "-t", window_id, "-x", str(cols), "-y", str(rows))
 
+    def list_panes(self) -> list[PaneEntry]:
+        """Every pane on the dedicated socket; empty while no tmux server runs."""
+        raise NotImplementedError
+
     def attach_argv(self, window_id: str) -> list[str]:
         return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", window_id)
 
@@ -230,17 +260,20 @@ __all__ = [
     "COMMAND_TIMEOUT",
     "GLOBAL_OPTIONS",
     "IDENTITY_FORMAT",
+    "LIST_FORMAT",
     "MAX_SIZE",
     "PANE_ID",
     "SETUP_KEY_TABLES",
     "WINDOW_ID",
     "CommandRefused",
     "Completed",
+    "PaneEntry",
     "PaneIdentity",
     "Runner",
     "Tmux",
     "TmuxError",
     "TmuxSetupError",
     "check_argv",
+    "parse_pane_list",
     "run_subprocess",
 ]
