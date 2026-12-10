@@ -232,7 +232,7 @@ def test_resume_respawns_the_main_pane_of_an_existing_session(
 
 @pytest.mark.parametrize(
     "state",
-    [TaskState.RESERVED, TaskState.RUNNING, TaskState.GATING, TaskState.REVIEWING],
+    [TaskState.RESERVED, TaskState.RUNNING, TaskState.GATING],
 )
 def test_resume_refuses_while_a_task_of_the_target_is_active(
     rota: Call, env: Env, terminals: list[FakeTerminal], state: TaskState
@@ -248,7 +248,14 @@ def test_resume_refuses_while_a_task_of_the_target_is_active(
 
 
 @pytest.mark.parametrize(
-    "state", [TaskState.QUEUED, TaskState.JUDGING, TaskState.READY, TaskState.PR_OPEN]
+    "state",
+    [
+        TaskState.QUEUED,
+        TaskState.JUDGING,
+        TaskState.REVIEWING,
+        TaskState.READY,
+        TaskState.PR_OPEN,
+    ],
 )
 def test_resume_respawns_with_only_inactive_tasks(
     rota: Call, env: Env, terminals: list[FakeTerminal], state: TaskState

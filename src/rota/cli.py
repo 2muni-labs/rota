@@ -1273,7 +1273,7 @@ def _execute(
         if respawned:
             with closing(store.connect(db_path)) as conn:
                 active = store.list_tasks(
-                    conn, states=upgrade.ACTIVE_STATES, target=target.name
+                    conn, states=upgrade.RESUME_BLOCKING_STATES, target=target.name
                 )
             if active:
                 return 64, {
@@ -1317,7 +1317,9 @@ def _execute(
                 with store.transaction(conn) if respawned else nullcontext():
                     if respawned:
                         active = store.list_tasks(
-                            conn, states=upgrade.ACTIVE_STATES, target=target.name
+                            conn,
+                            states=upgrade.RESUME_BLOCKING_STATES,
+                            target=target.name,
                         )
                         if active:
                             return 64, {
