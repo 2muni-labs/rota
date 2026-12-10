@@ -223,6 +223,7 @@ WORKSPACE_PROFILE = """\
 (allow network-bind network-inbound (local tcp (param "LISTEN")))
 (allow network-outbound (remote tcp (param "LOCALAPI")))
 (allow network-outbound (remote unix-socket (path-literal (param "TMUX_SOCKET"))))
+(allow network-outbound (remote unix-socket (path-literal (param "RELAY_SOCKET"))))
 (allow system-socket)
 """
 
@@ -271,6 +272,7 @@ def wrap_workspace(
         ("TAILSCALE_PROOF", box.tailscale_proof),
         ("STATE_DIR", box.state_dir),
         ("TMUX_SOCKET", box.tmux_socket),
+        ("RELAY_SOCKET", box.relay_socket),
     ]
     for name, path in paths:
         if not isinstance(path, Path) or not path.is_absolute():
@@ -343,6 +345,7 @@ def workspace_sandbox(
         tailscale_proof=tailscale_dir.resolve() / f"sameuserproof-{link}",
         state_dir=state_dir,
         tmux_socket=state_dir / "tmux.sock",
+        relay_socket=rota_home.resolve() / "relay" / RELAY_SOCKET_NAME,
         listen_port=listen_port,
         localapi_port=localapi_port,
     )
@@ -383,14 +386,173 @@ class RelaySandbox:
     tmux_prefix: Path | None
 
 
+def _relay_params(box: RelaySandbox) -> list[tuple[str, Path]]:
+    """Return the relay profile parameters of box in order; refuse a bad box."""
+    if not box.repos:
+        raise SandboxError("중계기 샌드박스의 저장소 목록이 비어 있습니다: REPO_0")
+    if not box.runtime_dirs:
+        raise SandboxError(
+            "중계기 샌드박스의 런타임 디렉터리 목록이 비어 있습니다: RUNTIME_0"
+        )
+    if (box.claude is None) != (box.claude_real is None):
+        raise SandboxError(
+            "중계기 샌드박스의 claude 경로 짝이 맞지 않습니다: CLAUDE, CLAUDE_REAL"
+        )
+    tmux = (box.tmux, box.tmux_real, box.tmux_prefix)
+    if any(path is None for path in tmux) and any(path is not None for path in tmux):
+        raise SandboxError(
+            "중계기 샌드박스의 tmux 경로 짝이 맞지 않습니다: "
+            "TMUX, TMUX_REAL, TMUX_PREFIX"
+        )
+    params: list[tuple[str, object]] = [
+        ("PYTHON_EXE", box.python_exe),
+        ("PYTHON_REAL", box.python_real),
+        ("PYTHON_ENV", box.python_env),
+        ("PYTHON_BASE", box.python_base),
+        ("PACKAGE", box.package),
+        ("HUB", box.hub),
+        ("STATE_DB", box.state_db),
+        ("RELAY_DIR", box.relay_dir),
+        ("CONFIG", box.config_file),
+        ("SECRETS", box.secrets_dir),
+    ]
+    for prefix, paths in (
+        ("REPO", box.repos),
+        ("RUNTIME", box.runtime_dirs),
+        ("VERSION", box.version_files),
+    ):
+        params += [(f"{prefix}_{i}", path) for i, path in enumerate(paths)]
+    for name, optional in (
+        ("CLT", box.clt),
+        ("CLAUDE", box.claude),
+        ("CLAUDE_REAL", box.claude_real),
+        ("TMUX", box.tmux),
+        ("TMUX_REAL", box.tmux_real),
+        ("TMUX_PREFIX", box.tmux_prefix),
+    ):
+        if optional is not None:
+            params.append((name, optional))
+    checked: list[tuple[str, Path]] = []
+    for name, path in params:
+        if not isinstance(path, Path) or not path.is_absolute():
+            raise SandboxError(f"중계기 샌드박스 경로가 절대 경로가 아닙니다: {name}")
+        if any(char in str(path) for char in ('"', "\\", "\n")):
+            raise SandboxError(
+                f"중계기 샌드박스 경로에 쓸 수 없는 문자가 있습니다: {name}"
+            )
+        checked.append((name, path))
+    return checked
+
+
 def relay_profile(box: RelaySandbox) -> str:
     """Return the relay profile text for box; every path is a parameter."""
-    raise NotImplementedError
+    names = {name for name, _ in _relay_params(box)}
+    lines = [
+        "(version 1)",
+        "(deny default)",
+        '(import "system.sb")',
+        "",
+        "(allow process-fork)",
+        "(allow signal (target self))",
+        "(allow sysctl-read)",
+        "(allow file-read-metadata)",
+        "",
+        "(allow file-read*",
+        '  (subpath (param "PYTHON_BASE"))',
+        '  (subpath (param "PYTHON_ENV"))',
+        '  (subpath (param "PACKAGE"))',
+        '  (literal (string-append (param "HUB") "/targets.toml"))',
+        '  (literal (string-append (param "HUB") "/config/pins.toml"))',
+        '  (literal (param "HUB"))',
+        '  (subpath (string-append (param "HUB") "/.git"))',
+        '  (literal (param "STATE_DB"))',
+        '  (literal (string-append (param "STATE_DB") "-wal"))',
+        '  (literal (string-append (param "STATE_DB") "-shm"))',
+        '  (literal "/dev/urandom")',
+        '  (literal "/dev/random")',
+        '  (literal "/dev/null"))',
+    ]
+    for i in range(len(box.repos)):
+        repo = f'(param "REPO_{i}")'
+        lines.append(
+            f"(allow file-read* (literal {repo})"
+            f' (subpath (string-append {repo} "/.git")))'
+        )
+    for i in range(len(box.runtime_dirs)):
+        runtime = f'(param "RUNTIME_{i}")'
+        lines.append("(allow file-read*")
+        lines += [
+            f'  (subpath (string-append {runtime} "/{sub}"))'
+            for sub in ("tasks", "results", "reviews")
+        ]
+        lines[-1] += ")"
+    for i in range(len(box.version_files)):
+        lines.append(f'(allow file-read* (literal (param "VERSION_{i}")))')
+    lines += [
+        "",
+        '(allow file-write* (literal "/dev/null"))',
+        '(allow file-read* file-write* (subpath (param "RELAY_DIR")))',
+        "(allow network-bind (local unix-socket (path-literal"
+        f' (string-append (param "RELAY_DIR") "/{RELAY_SOCKET_NAME}"))))',
+        "(allow system-socket)",
+        "",
+        "(allow process-exec",
+        '  (literal (param "PYTHON_EXE"))',
+        '  (literal (param "PYTHON_REAL"))',
+        '  (literal "/usr/bin/git")',
+        '  (literal "/usr/bin/sw_vers"))',
+        '(allow file-read* (literal "/usr/bin/git") (literal "/usr/bin/sw_vers"))',
+    ]
+    if "CLT" in names:
+        lines += [
+            '(allow file-read* (subpath (param "CLT")))',
+            "(allow process-exec"
+            ' (literal (string-append (param "CLT") "/usr/bin/git")))',
+        ]
+    if "CLAUDE" in names:
+        lines += [
+            "(allow process-exec"
+            ' (literal (param "CLAUDE")) (literal (param "CLAUDE_REAL")))',
+            "(allow file-read*"
+            ' (literal (param "CLAUDE")) (literal (param "CLAUDE_REAL")))',
+        ]
+    if "TMUX" in names:
+        lines += [
+            "(allow process-exec"
+            ' (literal (param "TMUX")) (literal (param "TMUX_REAL")))',
+            '(allow file-read* (subpath (param "TMUX_PREFIX")))',
+        ]
+    # SBPL lets a later rule win over an earlier one, so the deny comes last.
+    lines += [
+        "",
+        "(deny file-read* file-read-metadata file-write*",
+        '  (literal (param "CONFIG"))',
+        '  (subpath (param "SECRETS")))',
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def wrap_relay(argv: Sequence[str], box: RelaySandbox, *, executable: str) -> list[str]:
     """Return argv run under the relay profile with box as its parameters."""
-    raise NotImplementedError
+    params = _relay_params(box)
+    wrapped = [executable, "-p", relay_profile(box)]
+    for name, path in params:
+        wrapped += ["-D", f"{name}={path}"]
+    return [*wrapped, *argv]
+
+
+def _clt(run: Callable[..., subprocess.CompletedProcess[str]]) -> Path | None:
+    """Return the resolved Command Line Tools path, or None if it is not found."""
+    try:
+        result = run([XCODE_SELECT, "-p"], capture_output=True, text=True, timeout=10)
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    if result.returncode != 0:
+        return None
+    text = (result.stdout or "").strip()
+    if not text or not Path(text).is_absolute():
+        return None
+    return Path(text).resolve()
 
 
 def relay_sandbox(
@@ -407,4 +569,45 @@ def relay_sandbox(
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> RelaySandbox:
     """Collect the relay profile parameters outside the sandbox."""
-    raise NotImplementedError
+    claude_real: Path | None = None
+    if claude is not None:
+        if not claude.is_absolute():
+            raise SandboxError("claude의 경로가 절대 경로가 아닙니다")
+        claude_real = Path(os.path.realpath(claude))
+    found = shutil.which("tmux") if tmux is None else tmux
+    tmux_path: Path | None = None
+    tmux_real: Path | None = None
+    tmux_prefix: Path | None = None
+    if found:
+        tmux_path = Path(found)
+        if not tmux_path.is_absolute():
+            raise SandboxError("tmux의 절대 경로를 찾지 못했습니다")
+        tmux_prefix = tmux_path.parent.parent.resolve()
+        private = [rota_home.resolve(), Path.home().resolve()]
+        if tmux_prefix == Path("/") or any(
+            tmux_prefix == path or tmux_prefix in path.parents for path in private
+        ):
+            raise SandboxError("tmux 설치 접두사가 너무 넓습니다")
+        tmux_real = Path(os.path.realpath(tmux_path))
+    names = sorted(targets)
+    return RelaySandbox(
+        python_exe=Path(sys.executable),
+        python_real=Path(os.path.realpath(sys.executable)),
+        python_env=Path(sys.prefix).resolve(),
+        python_base=Path(sys.base_prefix).resolve(),
+        package=Path(rota.__file__).resolve().parent.parent,
+        hub=hub.resolve(),
+        repos=tuple(targets[name].resolve() for name in names),
+        runtime_dirs=tuple((rota_home / name).resolve() for name in names),
+        state_db=state_db.resolve(),
+        version_files=tuple(path.resolve() for path in version_files),
+        relay_dir=relay_dir.resolve(),
+        config_file=config_file.resolve(),
+        secrets_dir=(rota_home / "secrets").resolve(),
+        clt=_clt(run),
+        claude=claude,
+        claude_real=claude_real,
+        tmux=tmux_path,
+        tmux_real=tmux_real,
+        tmux_prefix=tmux_prefix,
+    )

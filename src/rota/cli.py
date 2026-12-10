@@ -953,17 +953,99 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
 
 
 def _relay_start() -> tuple[int, dict[str, object]]:
-    """rota relay serve: resolve outside, then exec rota relay run under the profile."""
-    raise NotImplementedError
+    """rota relay serve: resolve outside, then run rota relay run under the profile.
+
+    The supervisor keeps a read-only holder on the state database open while the
+    sandboxed child runs, so the -wal and -shm files exist and the child needs only
+    to read them (technical design 4.15).
+    """
+    rota_home, hub = _environment("relay", require_hub=True)
+    assert hub is not None
+    targets = config.load_targets(hub / "targets.toml")
+    settings = config.load_config(rota_home)
+    state_db = config.state_db_path(rota_home)
+    try:
+        box = sandbox.relay_sandbox(
+            rota_home=rota_home,
+            hub=hub,
+            targets={name: target.path for name, target in targets.items()},
+            state_db=state_db,
+            version_files=[
+                selfcheck.agents_state_path(rota_home),
+                rota_home / "latest.json",
+            ],
+            relay_dir=relay.relay_dir(rota_home),
+            config_file=config.config_path(rota_home),
+            claude=settings.claude_path,
+        )
+        inner = [sys.executable, "-I", "-m", "rota.cli", "relay", "run"]
+        if box.claude is not None:
+            inner += ["--claude", str(box.claude)]
+        if box.tmux is not None:
+            inner += ["--tmux", str(box.tmux)]
+        exe = sandbox.executable()
+        wrapped = sandbox.wrap_relay(inner, box, executable=exe)
+    except sandbox.SandboxError as exc:
+        return 64, {
+            "ok": False,
+            "error": "refused",
+            "message": f"중계기 샌드박스를 준비하지 못했습니다: {exc}",
+        }
+    try:
+        holder = relay.open_readonly(state_db)
+    except relay.RelayError as exc:
+        return 64, {"ok": False, "error": "refused", "message": str(exc)}
+    try:
+        try:
+            proc = subprocess.Popen(
+                wrapped,
+                env={**os.environ, **sandbox.RELAY_GIT_ENV},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+        except OSError as exc:
+            return 70, {
+                "ok": False,
+                "error": "internal",
+                "message": f"중계기를 실행하지 못했습니다: {exc.strerror}",
+            }
+
+        def forward(number: int, frame: object) -> None:
+            proc.send_signal(number)
+
+        previous = {
+            number: signal.signal(number, forward)
+            for number in (signal.SIGTERM, signal.SIGINT)
+        }
+        try:
+            out, _ = proc.communicate()
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+    finally:
+        holder.close()
+    lines = [line for line in (out or "").splitlines() if line.strip()]
+    result: object = None
+    if lines:
+        try:
+            result = json.loads(lines[-1])
+        except ValueError:
+            result = None
+    if isinstance(result, dict) and proc.returncode >= 0:
+        return proc.returncode, result
+    return 70, {
+        "ok": False,
+        "error": "internal",
+        "message": f"중계기의 결과를 읽지 못했습니다 (exit {proc.returncode})",
+    }
 
 
 def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, object]]:
-    """rota relay run: the relay itself, inside its profile; never reads the config."""
-    raise NotImplementedError
+    """rota relay run: the relay itself, inside its profile; never reads the config.
 
-
-def _relay_serve() -> tuple[int, dict[str, object]]:
-    """Serve the contract relay until SIGTERM or SIGINT (ADR 0057, 4.15)."""
+    Serves the contract relay until SIGTERM or SIGINT (ADR 0057, 4.15).
+    """
     rota_home, hub = _environment("relay", require_hub=True)
     assert hub is not None
     targets = config.load_targets(hub / "targets.toml")
@@ -985,13 +1067,11 @@ def _relay_serve() -> tuple[int, dict[str, object]]:
         )
 
     def read_versions() -> dict[str, object]:
-        settings = config.load_config(rota_home)
-        tmux = shutil.which("tmux")
         return versions.build_report(
             rota_home=rota_home,
             hub=hub,
-            claude_path=settings.claude_path,
-            tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
+            claude_path=claude,
+            tmux_path=tmux,
             rota_version=importlib.metadata.version("rota"),
         )
 
@@ -1832,3 +1912,7 @@ def main(argv: list[str] | None = None) -> int:
         except BaseException:
             pass
         return 70
+
+
+if __name__ == "__main__":
+    sys.exit(main())
