@@ -66,10 +66,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except KeyboardInterrupt:
         return 0
-    except (server.ServerConfigError, auth.AuthError, state.SaveError) as exc:
+    except _CONFIG_ERRORS as exc:
         sys.stderr.write(f"rota workspace: {exc}\n")
         return 64
+    except BaseExceptionGroup as group:
+        leaves = _leaves(group)
+        first = leaves[0] if leaves else group
+        sys.stderr.write(f"rota workspace: {first}\n")
+        if leaves and all(isinstance(leaf, _CONFIG_ERRORS) for leaf in leaves):
+            return 64
+        return 70
     return 0
+
+
+_CONFIG_ERRORS = (server.ServerConfigError, auth.AuthError, state.SaveError)
+
+
+def _leaves(group: BaseExceptionGroup) -> list[BaseException]:
+    leaves: list[BaseException] = []
+    for exc in group.exceptions:
+        if isinstance(exc, BaseExceptionGroup):
+            leaves.extend(_leaves(exc))
+        else:
+            leaves.append(exc)
+    return leaves
 
 
 if __name__ == "__main__":

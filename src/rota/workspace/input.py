@@ -122,7 +122,7 @@ class AuditLog:
                 os.close(fd)
             if written != len(data):
                 self._failed = True
-        except OSError:
+        except Exception:
             self._failed = True
 
 

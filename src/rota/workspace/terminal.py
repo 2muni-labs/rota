@@ -484,6 +484,7 @@ class PtySource:
         self._popen = popen
         self._killpg = killpg
         self._read = read
+        self._write = write
         self._master: int | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._closed = False
@@ -573,7 +574,10 @@ class PtySource:
 
     def write(self, data: bytes) -> int:
         """Write to the tmux client's pty; OSError when there is no pty."""
-        raise NotImplementedError
+        master = self._master
+        if master is None or self._closed:
+            raise OSError("the tmux client has no pty")
+        return self._write(master, data)
 
     def reap(self) -> bool:
         proc = self._proc
@@ -754,7 +758,12 @@ class PaneTerminal:
 
     def write(self, data: bytes) -> int:
         """Input for the pane: OSError when it ended or no client is attached."""
-        raise NotImplementedError
+        if not self.session.alive:
+            raise OSError("the pane has ended")
+        source = self._source
+        if source is None:
+            raise OSError("no tmux client is attached")
+        return source.write(data)
 
     def resize(self, cols: int, rows: int) -> None:
         _check_size(cols, rows)
