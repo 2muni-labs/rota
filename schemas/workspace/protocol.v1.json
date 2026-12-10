@@ -753,6 +753,19 @@
         },
         "input_locked": {
           "type": "boolean"
+        },
+        "terminals": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/terminal"
+            }
+          },
+          "description": "Terminals by target, minor 1. A target without terminals has no key."
         }
       },
       "description": "Whole shared state as of seq. Apply only events after seq."
@@ -839,6 +852,41 @@
               "type": "boolean"
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "stream_gen",
+            "seq",
+            "kind",
+            "target",
+            "terminals"
+          ],
+          "properties": {
+            "type": {
+              "const": "event"
+            },
+            "stream_gen": {
+              "$ref": "#/$defs/gen"
+            },
+            "seq": {
+              "$ref": "#/$defs/seq"
+            },
+            "kind": {
+              "const": "terminals"
+            },
+            "target": {
+              "$ref": "#/$defs/id"
+            },
+            "terminals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/terminal"
+              }
+            }
+          },
+          "description": "The whole terminal list of one target after it changed, minor 1."
         }
       ]
     },
@@ -1149,6 +1197,90 @@
       },
       "description": "A message the server could not take. protocol_major_mismatch carries server_protocol and the connection closes with 4001."
     },
+    "server.contract_snapshot": {
+      "type": "object",
+      "required": [
+        "type",
+        "connected",
+        "stale_since",
+        "disabled",
+        "items",
+        "events",
+        "cursor"
+      ],
+      "properties": {
+        "type": {
+          "const": "contract_snapshot"
+        },
+        "connected": {
+          "type": "boolean"
+        },
+        "stale_since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disabled": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object"
+          }
+        },
+        "events": {
+          "type": "array"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "description": "Everything the server holds from the contract relay, sent after welcome on every connection, minor 1 (ADR 0057). Not numbered: a reconnecting client gets it again."
+    },
+    "server.contract": {
+      "type": "object",
+      "required": [
+        "type",
+        "changes"
+      ],
+      "properties": {
+        "type": {
+          "const": "contract"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "key",
+              "data"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {}
+            }
+          }
+        }
+      },
+      "description": "Contract data that changed: a whole item, new pipeline events or the relay connection, minor 1."
+    },
     "client": {
       "oneOf": [
         {
@@ -1208,8 +1340,39 @@
         },
         {
           "$ref": "#/$defs/server.error"
+        },
+        {
+          "$ref": "#/$defs/server.contract_snapshot"
+        },
+        {
+          "$ref": "#/$defs/server.contract"
         }
       ]
+    },
+    "terminal": {
+      "type": "object",
+      "required": [
+        "instance",
+        "target",
+        "label",
+        "dead"
+      ],
+      "properties": {
+        "instance": {
+          "$ref": "#/$defs/id"
+        },
+        "target": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string"
+        },
+        "dead": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "description": "One terminal of a target: a pane of session rota-<target> on the dedicated tmux socket (ADR 0058). The label is the window name, for display only."
     }
   }
 }

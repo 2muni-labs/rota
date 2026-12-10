@@ -921,23 +921,6 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
     workspace = config.load_config(rota_home).workspace
     if workspace is None:
         raise config.ConfigError("[workspace] 설정이 없습니다")
-    argv = [
-        sys.executable,
-        "-m",
-        "rota.workspace",
-        "--address",
-        workspace.address,
-        "--port",
-        str(workspace.port),
-        "--host",
-        workspace.host,
-        "--cert-file",
-        str(workspace.cert_file),
-        "--key-file",
-        str(workspace.key_file),
-        "--allow-list",
-        str(workspace.allow_list),
-    ]
     try:
         box = sandbox.workspace_sandbox(
             rota_home=rota_home,
@@ -946,6 +929,31 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
             allow_list=workspace.allow_list,
             listen_port=workspace.port,
         )
+        argv = [
+            sys.executable,
+            "-m",
+            "rota.workspace",
+            "--address",
+            workspace.address,
+            "--port",
+            str(workspace.port),
+            "--host",
+            workspace.host,
+            "--cert-file",
+            str(workspace.cert_file),
+            "--key-file",
+            str(workspace.key_file),
+            "--allow-list",
+            str(workspace.allow_list),
+            "--tmux",
+            str(box.tmux),
+            "--tmux-socket",
+            str(box.tmux_socket),
+            "--relay-socket",
+            str(box.relay_socket),
+            "--state-dir",
+            str(box.state_dir),
+        ]
         exe = sandbox.executable()
         wrapped = sandbox.wrap_workspace(argv, box, executable=exe)
     except sandbox.SandboxError as exc:

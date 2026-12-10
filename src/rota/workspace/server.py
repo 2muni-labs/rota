@@ -14,7 +14,7 @@ import itertools
 import json
 import re
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -23,7 +23,7 @@ from typing import Protocol
 from rota.workspace import auth, websocket
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 0
+PROTOCOL_MINOR = 1
 WS_PATH = "/ws"
 DEFAULT_PORT = 8443
 MAX_REQUEST_HEAD = 16384
@@ -759,7 +759,12 @@ class Server:
             await self.recheck_once()
 
 
-async def serve(config: ServerConfig, *, app: Application | None = None) -> None:
+async def serve(
+    config: ServerConfig,
+    *,
+    app: Application | None = None,
+    background: Sequence[Callable[[], Awaitable[None]]] = (),
+) -> None:
     address = check_bind_address(config.address)
     host = check_host(config.host)
     port = check_port(config.port)
@@ -782,3 +787,9 @@ async def serve(config: ServerConfig, *, app: Application | None = None) -> None
         async with asyncio.TaskGroup() as group:
             group.create_task(server.recheck_loop())
             group.create_task(listener.serve_forever())
+            for start in background:
+                group.create_task(_await(start()))
+
+
+async def _await(awaitable: Awaitable[None]) -> None:
+    await awaitable

@@ -398,7 +398,7 @@ def test_error_message_with_the_server_protocol() -> None:
         "type": "error",
         "code": "protocol_major_mismatch",
         "message": "update",
-        "server_protocol": {"major": 1, "minor": 0},
+        "server_protocol": {"major": 1, "minor": 1},
     }
     SERVER_ERROR.validate(message)
 
@@ -1249,7 +1249,7 @@ def test_hello_gets_welcome_then_the_follow_messages(tmp_path: Path) -> None:
         welcome = await client.recv_json()
         assert welcome == {
             "type": "welcome",
-            "protocol": {"major": 1, "minor": 0},
+            "protocol": {"major": 1, "minor": 1},
             "conn_gen": 1,
             "device": {"name": "ipad", "permission": "input"},
             "input_locked": True,
@@ -1327,7 +1327,7 @@ def test_another_major_gets_the_error_and_4001(tmp_path: Path) -> None:
         await client.send_text(hello(protocol={"major": 2, "minor": 3}, x=1))
         error = await client.recv_json()
         assert error["code"] == "protocol_major_mismatch"
-        assert error["server_protocol"] == {"major": 1, "minor": 0}
+        assert error["server_protocol"] == {"major": 1, "minor": 1}
         assert await client.recv_close() == 4001
         await client.send(client_frame(ws.Opcode.CLOSE, close_payload(4001)))
         assert await client.at_eof()
@@ -1829,6 +1829,43 @@ def test_serve_uses_the_given_application(
     assert started[0]["handler"].__self__.app is app  # type: ignore[attr-defined]
 
 
+def test_serve_runs_the_background_beside_the_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looping: list[object] = []
+    ran: list[str] = []
+
+    async def start_server(handler: object, **kwargs: object) -> FakeListener:
+        return FakeListener(looping)
+
+    async def recheck_loop(self: server.Server) -> None:
+        await asyncio.sleep(TIMEOUT)
+
+    async def first() -> None:
+        ran.append("first")
+        await asyncio.sleep(TIMEOUT)
+
+    async def second() -> None:
+        ran.append("second")
+        looping.append(True)
+        await asyncio.sleep(TIMEOUT)
+
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+    monkeypatch.setattr(server.Server, "recheck_loop", recheck_loop)
+    monkeypatch.setattr(server, "make_ssl_context", lambda c, k: object())
+    monkeypatch.setattr(
+        auth, "read_credentials", lambda *a: auth.Credentials(41112, "pw")
+    )
+    with pytest.raises(BaseException) as caught:
+        asyncio.run(
+            server.serve(
+                config(tmp_path), app=RecordingApp(), background=(first, second)
+            )  # type: ignore[arg-type]
+        )
+    assert leaves(caught.value) == [Started]
+    assert sorted(ran) == ["first", "second"]
+
+
 def test_serve_stops_when_the_credentials_fail(
     tmp_path: Path, started: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1858,7 +1895,33 @@ ARGS = [
     "/etc/rota/ws.key",
     "--allow-list",
     "/var/rota/devices.json",
+    "--tmux",
+    "/opt/local/bin/tmux",
+    "--tmux-socket",
+    "/Users/u/.rota/tmux/workspace.sock",
+    "--relay-socket",
+    "/Users/u/.rota/relay/relay.sock",
+    "--state-dir",
+    "/Users/u/.rota/workspace",
 ]
+
+
+@pytest.fixture
+def fake_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """app.build without a state file: the ARGS paths do not exist here."""
+    from rota.workspace import app as app_module
+    from rota.workspace import contract
+
+    class App:
+        def on_contract(self, changes: object) -> None:
+            return None
+
+        async def run(self, stop: asyncio.Event) -> None:
+            return None
+
+    monkeypatch.setattr(
+        app_module, "build", lambda cfg: (App(), contract.ContractView())
+    )
 
 
 def main_module() -> object:
@@ -1868,14 +1931,24 @@ def main_module() -> object:
 
 
 def test_parse_args_builds_the_config() -> None:
+    from rota.workspace.app import AppConfig
+
     module = main_module()
-    assert module.parse_args(ARGS) == ServerConfig(  # type: ignore[attr-defined]
-        address="100.64.0.9",
-        port=8443,
-        host=HOST,
-        cert_file=Path("/etc/rota/ws.crt"),
-        key_file=Path("/etc/rota/ws.key"),
-        allow_list=Path("/var/rota/devices.json"),
+    assert module.parse_args(ARGS) == (  # type: ignore[attr-defined]
+        ServerConfig(
+            address="100.64.0.9",
+            port=8443,
+            host=HOST,
+            cert_file=Path("/etc/rota/ws.crt"),
+            key_file=Path("/etc/rota/ws.key"),
+            allow_list=Path("/var/rota/devices.json"),
+        ),
+        AppConfig(
+            tmux=Path("/opt/local/bin/tmux"),
+            tmux_socket=Path("/Users/u/.rota/tmux/workspace.sock"),
+            relay_socket=Path("/Users/u/.rota/relay/relay.sock"),
+            state_dir=Path("/Users/u/.rota/workspace"),
+        ),
     )
 
 
@@ -1897,20 +1970,77 @@ def test_parse_args_needs_an_integer_port() -> None:
     assert caught.value.code == 2
 
 
-def test_main_runs_serve_with_the_parsed_config(
+def test_main_runs_serve_with_the_app_and_its_background(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from rota.workspace import app as app_module
+    from rota.workspace import contract
+
     module = main_module()
-    seen: list[ServerConfig] = []
+    built: list[object] = []
+    view = contract.ContractView()
 
-    async def serve(cfg: ServerConfig, *, app: object = None) -> None:
-        seen.append(cfg)
+    class App:
+        def on_contract(self, changes: object) -> None:
+            return None
 
+        async def run(self, stop: asyncio.Event) -> None:
+            built.append(("run", stop))
+
+    fake_app = App()
+
+    def build(cfg: object) -> tuple[object, object]:
+        built.append(cfg)
+        return fake_app, view
+
+    follows: list[tuple[object, ...]] = []
+
+    async def follow(
+        path: Path, got_view: object, on_change: object, *, stop: asyncio.Event
+    ) -> None:
+        follows.append((path, got_view, on_change, stop))
+
+    seen: list[tuple[object, object, int]] = []
+
+    async def serve(
+        cfg: ServerConfig, *, app: object = None, background: tuple = ()
+    ) -> None:
+        for start in background:
+            await start()
+        seen.append((cfg, app, len(background)))
+
+    monkeypatch.setattr(app_module, "build", build)
+    monkeypatch.setattr(contract, "follow", follow)
     monkeypatch.setattr(server, "serve", serve)
     assert module.main(ARGS) == 0  # type: ignore[attr-defined]
-    assert seen == [module.parse_args(ARGS)]  # type: ignore[attr-defined]
+    server_config, app_config = module.parse_args(ARGS)  # type: ignore[attr-defined]
+    assert seen == [(server_config, fake_app, 2)]
+    assert built[0] == app_config
+    [(path, got_view, on_change, stop)] = follows
+    assert path == Path("/Users/u/.rota/relay/relay.sock")
+    assert got_view is view
+    assert on_change == fake_app.on_contract
+    assert ("run", stop) in built
+    assert isinstance(stop, asyncio.Event)
 
 
+def test_main_reports_a_state_save_failure_with_64(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from rota.workspace import app as app_module
+    from rota.workspace import state
+
+    module = main_module()
+
+    def build(cfg: object) -> object:
+        raise state.SaveError("cannot write the state file")
+
+    monkeypatch.setattr(app_module, "build", build)
+    assert module.main(ARGS) == 64  # type: ignore[attr-defined]
+    assert capsys.readouterr().err.startswith("rota workspace: ")
+
+
+@pytest.mark.usefixtures("fake_build")
 def test_main_reports_a_bad_config_with_64(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1923,6 +2053,7 @@ def test_main_reports_a_bad_config_with_64(
     assert err.count("\n") == 1
 
 
+@pytest.mark.usefixtures("fake_build")
 def test_main_reports_a_credentials_failure_with_64(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1937,6 +2068,7 @@ def test_main_reports_a_credentials_failure_with_64(
     assert capsys.readouterr().err.startswith("rota workspace: ")
 
 
+@pytest.mark.usefixtures("fake_build")
 def test_main_returns_0_on_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     module = main_module()
 
@@ -1973,9 +2105,21 @@ def test_the_server_imports_only_auth_and_websocket_from_the_package() -> None:
     assert workspace_imports(SERVER_SOURCE) <= {"auth", "websocket"}
 
 
-def test_main_imports_only_the_server_side_of_the_package() -> None:
+def test_main_imports_only_what_starts_the_server() -> None:
     path = SERVER_SOURCE.parent / "__main__.py"
-    assert workspace_imports(path) <= {"auth", "server", "websocket"}
+    assert workspace_imports(path) <= {
+        "app",
+        "auth",
+        "contract",
+        "server",
+        "state",
+        "websocket",
+    }
+
+
+def test_the_protocol_minor_version_is_1() -> None:
+    assert server.PROTOCOL_MAJOR == 1
+    assert server.PROTOCOL_MINOR == 1
 
 
 def test_the_server_never_names_the_rota_config() -> None:
