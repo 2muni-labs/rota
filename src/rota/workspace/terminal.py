@@ -10,7 +10,10 @@ source together. Ownership, input and message parsing live elsewhere
 
 import asyncio
 import fcntl
+import json
 import os
+import re
+import signal
 import struct
 import subprocess
 import termios
@@ -19,7 +22,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from rota.workspace.tmux import PaneIdentity, Tmux
+from rota.workspace.tmux import PaneIdentity, Tmux, TmuxError
 
 RETAIN = 1_048_576
 WINDOW = 131_072
@@ -36,6 +39,10 @@ TERM = "xterm-256color"
 # acceptance evidence exists, input stays closed on every parser that began
 # with a seed (technical design 4.15).
 SEED_INPUT_ACCEPTED = False
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_HEADER_KEYS = ("instance", "out_gen", "offset")
+_MAX_SIZE = 1000
 
 
 class SessionFull(Exception):
@@ -84,37 +91,107 @@ def set_winsize(fd: int, cols: int, rows: int) -> None:
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_size(cols: object, rows: object) -> None:
+    for value in (cols, rows):
+        if not _is_int(value) or not 1 <= value <= _MAX_SIZE:  # type: ignore[operator]
+            raise ValueError(f"terminal size out of range: {cols}x{rows}")
+
+
+def _check_header(instance: object, out_gen: object, offset: object) -> None:
+    if not isinstance(instance, str) or _ID.fullmatch(instance) is None:
+        raise FrameError("instance is not a contract id")
+    if not _is_int(out_gen) or out_gen < 1:  # type: ignore[operator]
+        raise FrameError("out_gen must be an integer of at least 1")
+    if not _is_int(offset) or offset < 0:  # type: ignore[operator]
+        raise FrameError("offset must be a non-negative integer")
+
+
 def instance_id(identity: PaneIdentity) -> str:
-    raise NotImplementedError
+    window = identity.window_id.removeprefix("@")
+    pane = identity.pane_id.removeprefix("%")
+    return f"i-{identity.server_pid}-{window}-{pane}-{identity.pane_pid}"
 
 
 def encode_frame(instance: str, out_gen: int, offset: int, payload: bytes) -> bytes:
-    raise NotImplementedError
+    _check_header(instance, out_gen, offset)
+    if not payload or len(payload) > MAX_PAYLOAD:
+        raise FrameError("payload must hold 1 to MAX_PAYLOAD bytes")
+    header = json.dumps(
+        {"instance": instance, "out_gen": out_gen, "offset": offset},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    if len(header) > MAX_HEADER:
+        raise FrameError("header is longer than MAX_HEADER")
+    return len(header).to_bytes(4, "big") + header + bytes(payload)
 
 
 def decode_frame(data: bytes) -> tuple[dict[str, object], bytes]:
-    raise NotImplementedError
+    if len(data) < 4:
+        raise FrameError("frame is shorter than its length prefix")
+    size = int.from_bytes(data[:4], "big")
+    if size == 0 or size > MAX_HEADER or 4 + size > len(data):
+        raise FrameError("header length out of range")
+    try:
+        header = json.loads(bytes(data[4 : 4 + size]).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise FrameError("header is not UTF-8 JSON") from error
+    if not isinstance(header, dict) or set(header) != set(_HEADER_KEYS):
+        raise FrameError("header must hold exactly instance, out_gen and offset")
+    _check_header(header["instance"], header["out_gen"], header["offset"])
+    return header, bytes(data[4 + size :])
 
 
 class OutputLog:
     """The retained bytes of one output generation."""
 
     def __init__(self, retain: int = RETAIN) -> None:
-        raise NotImplementedError
+        self._retain = retain
+        self._buf = bytearray()
+        self._first = 0
+        self._end = 0
 
     @property
     def first(self) -> int:
-        raise NotImplementedError
+        return self._first
 
     @property
     def end(self) -> int:
-        raise NotImplementedError
+        return self._end
 
     def append(self, data: bytes) -> None:
-        raise NotImplementedError
+        if not data:
+            return
+        self._buf += data
+        self._end += len(data)
+        extra = len(self._buf) - self._retain
+        if extra > 0:
+            del self._buf[:extra]
+        self._first = self._end - len(self._buf)
 
     def read(self, start: int, limit: int) -> bytes:
-        raise NotImplementedError
+        if not self._first <= start <= self._end or limit < 0:
+            raise ValueError(f"read outside the log: {start} ({limit})")
+        stop = min(self._end, start + limit)
+        return bytes(self._buf[start - self._first : stop - self._first])
+
+
+@dataclass
+class _Sub:
+    panel_id: str
+    live: bool
+    next: int = 0
+    acked: int = 0
+    resync_end: int | None = None
+    missed: bool = False
+    expired: bool = False
+
+    @property
+    def opened(self) -> bool:
+        return self.live or self.expired
 
 
 class Session:
@@ -135,43 +212,218 @@ class Session:
         max_subscribers: int = MAX_SUBSCRIBERS,
         regen_interval: float = REGEN_INTERVAL,
     ) -> None:
-        raise NotImplementedError
+        self.instance = instance
+        self.cols = cols
+        self.rows = rows
+        self.alive = True
+        self.ended_at: str | None = None
+        self._access: Access = access if access is not None else ViewOnly()
+        self._wall_ms = wall_ms
+        self._monotonic = monotonic
+        self._retain = retain
+        self._window = window
+        self._max_payload = max_payload
+        self._max_subscribers = max_subscribers
+        self._regen_interval = regen_interval
+        self.out_gen = max(1, wall_ms())
+        self._log = OutputLog(retain)
+        self._gen_started = monotonic()
+        self._subs: dict[Hashable, _Sub] = {}
 
     @property
     def subscriber_count(self) -> int:
-        raise NotImplementedError
+        return len(self._subs)
+
+    # --- messages -------------------------------------------------------------
 
     def input_state(self, key: Hashable) -> dict[str, object]:
-        raise NotImplementedError
+        reason: str | None = None
+        sub = self._subs.get(key)
+        if not self.alive:
+            reason = "instance_ended"
+        else:
+            reason = self._access.input_reason(key)
+            if reason is None and sub is not None:
+                if not sub.live or sub.resync_end is not None:
+                    reason = "resyncing"
+            if reason is None and not SEED_INPUT_ACCEPTED:
+                reason = "unsupported_terminal_state"
+        if reason is None:
+            return {"open": True}
+        return {"open": False, "reason": reason}
+
+    def _opened(
+        self, key: Hashable, sub: _Sub, mode: str, start: int, missed: bool
+    ) -> Send:
+        message: dict[str, object] = {
+            "type": "term_opened",
+            "panel_id": sub.panel_id,
+            "instance": self.instance,
+            "out_gen": self.out_gen,
+            "mode": mode,
+            "start": start,
+            "cols": self.cols,
+            "rows": self.rows,
+            "alive": self.alive,
+            "owner": self._access.owner(key),
+            "input": self.input_state(key),
+        }
+        if mode == "seed":
+            message["missed_before"] = missed
+        if not self.alive:
+            message["ended_at"] = self.ended_at
+        return Send(key, message)
+
+    def _status(self, key: Hashable) -> Send:
+        message: dict[str, object] = {
+            "type": "term_status",
+            "instance": self.instance,
+            "alive": self.alive,
+            "cols": self.cols,
+            "rows": self.rows,
+            "owner": self._access.owner(key),
+            "input": self.input_state(key),
+        }
+        if not self.alive:
+            message["ended_at"] = self.ended_at
+        return Send(key, message)
+
+    def _reset(self, key: Hashable, reason: str) -> Send:
+        return Send(
+            key,
+            {
+                "type": "term_reset",
+                "instance": self.instance,
+                "out_gen": self.out_gen,
+                "reason": reason,
+            },
+        )
+
+    def _statuses(self) -> list[Send]:
+        return [self._status(key) for key, sub in self._subs.items() if sub.opened]
+
+    # --- output ---------------------------------------------------------------
+
+    def _pump(self, key: Hashable, sub: _Sub) -> list[Send]:
+        out: list[Send] = []
+        end = self._log.end
+        while sub.live and sub.next < end and sub.next - sub.acked < self._window:
+            n = min(
+                self._max_payload, self._window - (sub.next - sub.acked), end - sub.next
+            )
+            data = self._log.read(sub.next, n)
+            out.append(
+                Send(key, encode_frame(self.instance, self.out_gen, sub.next, data))
+            )
+            sub.next += n
+        return out
 
     def open(
         self, key: Hashable, panel_id: str, resume: tuple[int, int] | None
     ) -> list[Send]:
-        raise NotImplementedError
+        if key not in self._subs and len(self._subs) >= self._max_subscribers:
+            raise SessionFull(f"{self.instance} has {len(self._subs)} subscribers")
+        self._subs.pop(key, None)
+        log = self._log
+        if (
+            resume is not None
+            and resume[0] == self.out_gen
+            and log.first <= resume[1] <= log.end
+        ):
+            cursor = resume[1]
+            sub = _Sub(panel_id, live=True, next=cursor, acked=cursor)
+            self._subs[key] = sub
+            return [
+                self._opened(key, sub, "continue", cursor, False),
+                *self._pump(key, sub),
+            ]
+        if log.first == 0:
+            sub = _Sub(panel_id, live=True, resync_end=max(log.end, 1))
+            self._subs[key] = sub
+            opened = self._opened(key, sub, "seed", 0, resume is not None)
+            return [opened, *self._pump(key, sub)]
+        self._subs[key] = _Sub(panel_id, live=False, missed=resume is not None)
+        return []
 
     def ack(self, key: Hashable, out_gen: int, applied: int) -> list[Send]:
-        raise NotImplementedError
+        sub = self._subs.get(key)
+        if (
+            sub is None
+            or out_gen != self.out_gen
+            or not sub.live
+            or applied < sub.acked
+            or applied > sub.next
+        ):
+            return []
+        sub.acked = applied
+        out: list[Send] = []
+        if sub.resync_end is not None and sub.acked >= sub.resync_end:
+            sub.resync_end = None
+            out.append(self._status(key))
+        out.extend(self._pump(key, sub))
+        return out
 
     def close(self, key: Hashable) -> None:
-        raise NotImplementedError
+        self._subs.pop(key, None)
 
     def feed(self, data: bytes) -> list[Send]:
-        raise NotImplementedError
+        if not data:
+            return []
+        self._log.append(data)
+        out: list[Send] = []
+        for key, sub in self._subs.items():
+            if not sub.live:
+                continue
+            if sub.next < self._log.first:
+                sub.live = False
+                sub.expired = True
+                sub.resync_end = None
+                continue
+            out.extend(self._pump(key, sub))
+        return out
 
     def wants_generation(self) -> bool:
-        raise NotImplementedError
+        if not any(not sub.live for sub in self._subs.values()):
+            return False
+        return self._monotonic() - self._gen_started >= self._regen_interval
 
     def start_generation(self) -> list[Send]:
-        raise NotImplementedError
+        self.out_gen = max(self.out_gen + 1, self._wall_ms())
+        self._log = OutputLog(self._retain)
+        self._gen_started = self._monotonic()
+        out: list[Send] = []
+        for key, sub in self._subs.items():
+            fresh = not sub.live and not sub.expired
+            if not fresh:
+                reason = "cursor_expired" if sub.expired else "new_generation"
+                out.append(self._reset(key, reason))
+            sub.live = True
+            sub.expired = False
+            sub.next = sub.acked = 0
+            sub.resync_end = 1
+            if fresh:
+                out.append(self._opened(key, sub, "seed", 0, sub.missed))
+        return out
 
     def resize(self, cols: int, rows: int) -> list[Send]:
-        raise NotImplementedError
+        _check_size(cols, rows)
+        self.cols = cols
+        self.rows = rows
+        return self._statuses()
 
     def end(self, ended_at: str) -> list[Send]:
-        raise NotImplementedError
+        if not self.alive:
+            return []
+        self.alive = False
+        self.ended_at = ended_at
+        return self._statuses()
 
     def status(self) -> list[Send]:
-        raise NotImplementedError
+        return self._statuses()
+
+
+def _take_controlling_terminal() -> None:
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
 class PtySource:
@@ -193,16 +445,111 @@ class PtySource:
         killpg: Callable[[int, int], None] = os.killpg,
         read: Callable[[int, int], bytes] = os.read,
     ) -> None:
-        raise NotImplementedError
+        self._argv = list(argv)
+        self._cols = cols
+        self._rows = rows
+        self._on_data = on_data
+        self._on_exit = on_exit
+        self._loop = loop
+        self._env = env
+        self._openpty = openpty
+        self._set_winsize = set_winsize
+        self._popen = popen
+        self._killpg = killpg
+        self._read = read
+        self._master: int | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._closed = False
+
+    def _environment(self) -> Mapping[str, str]:
+        if self._env is not None:
+            return self._env
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        env["TERM"] = TERM
+        return env
 
     def start(self) -> None:
-        raise NotImplementedError
+        master, slave = self._openpty()
+        try:
+            self._set_winsize(slave, self._cols, self._rows)
+            self._proc = self._popen(
+                self._argv,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=self._environment(),
+                start_new_session=True,
+                close_fds=True,
+                preexec_fn=_take_controlling_terminal,
+            )
+        except OSError:
+            os.close(master)
+            os.close(slave)
+            raise
+        os.close(slave)
+        os.set_blocking(master, False)
+        self._master = master
+        self._loop.add_reader(master, self._readable)
+
+    def _release(self) -> None:
+        master = self._master
+        if master is None:
+            return
+        self._master = None
+        self._loop.remove_reader(master)
+        os.close(master)
+
+    def _readable(self) -> None:
+        master = self._master
+        if master is None:
+            return
+        chunks: list[bytes] = []
+        total = 0
+        ended = False
+        while total < BATCH_MAX:
+            try:
+                data = self._read(master, READ_CHUNK)
+            except BlockingIOError:
+                break
+            except OSError:
+                ended = True
+                break
+            if not data:
+                ended = True
+                break
+            chunks.append(data)
+            total += len(data)
+        if chunks:
+            self._on_data(b"".join(chunks))
+        if ended and self._master is not None and not self._closed:
+            self._release()
+            self._on_exit()
 
     def resize(self, cols: int, rows: int) -> None:
-        raise NotImplementedError
+        if self._master is None:
+            return
+        self._set_winsize(self._master, cols, rows)
 
     def close(self) -> None:
-        raise NotImplementedError
+        if self._closed:
+            return
+        self._closed = True
+        self._release()
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        self._signal(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=CLOSE_WAIT)
+        except subprocess.TimeoutExpired:
+            self._signal(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+    def _signal(self, pid: int, number: int) -> None:
+        try:
+            self._killpg(pid, number)
+        except ProcessLookupError:
+            pass
 
 
 SourceFactory = Callable[..., PtySource]
@@ -224,34 +571,144 @@ class PaneTerminal:
         monotonic: Callable[[], float] = time.monotonic,
         now_iso: Callable[[], str] = _now_iso,
     ) -> None:
-        raise NotImplementedError
+        self._tmux = tmux
+        self._pane_id = pane_id
+        self._send = send
+        self._loop = loop
+        self._access = access
+        self._factory = source
+        self._wall_ms = wall_ms
+        self._monotonic = monotonic
+        self._now_iso = now_iso
+        self._session: Session | None = None
+        self._source: PtySource | None = None
+        self._window_id = ""
+        self._key: tuple[int, str, str, int] | None = None
+        self._last_attach = 0.0
 
     @property
     def session(self) -> Session:
-        raise NotImplementedError
+        if self._session is None:
+            raise RuntimeError("PaneTerminal.start() has not run")
+        return self._session
+
+    def _emit(self, sends: list[Send]) -> None:
+        if sends:
+            self._send(sends)
+
+    def _new_source(self) -> PtySource:
+        session = self.session
+        holder: list[PtySource] = []
+
+        def on_data(data: bytes) -> None:
+            if holder and holder[0] is self._source:
+                self._on_data(data)
+
+        def on_exit() -> None:
+            if holder and holder[0] is self._source:
+                self._source = None
+
+        source = self._factory(
+            self._tmux.attach_argv(self._window_id),
+            cols=session.cols,
+            rows=session.rows,
+            on_data=on_data,
+            on_exit=on_exit,
+            loop=self._loop,
+        )
+        holder.append(source)
+        return source
 
     def start(self) -> Session:
-        raise NotImplementedError
+        identity = self._tmux.identify(self._pane_id)
+        self._tmux.set_window_manual(identity.window_id)
+        self._window_id = identity.window_id
+        self._key = identity.instance_key
+        session = Session(
+            instance_id(identity),
+            cols=identity.width,
+            rows=identity.height,
+            access=self._access,
+            wall_ms=self._wall_ms,
+            monotonic=self._monotonic,
+        )
+        self._session = session
+        if identity.dead:
+            session.end(self._now_iso())
+        self._last_attach = self._monotonic()
+        source = self._new_source()
+        self._source = source
+        try:
+            source.start()
+        except OSError:
+            self._source = None
+        return session
+
+    def _on_data(self, data: bytes) -> None:
+        self._emit(self.session.feed(data))
+        self._reattach()
+
+    def _reattach(self) -> None:
+        session = self.session
+        due = (
+            self._source is None
+            and session.subscriber_count > 0
+            and self._monotonic() - self._last_attach >= REGEN_INTERVAL
+        )
+        if not (session.wants_generation() or due):
+            return
+        self._last_attach = self._monotonic()
+        old = self._source
+        self._source = None
+        if old is not None:
+            old.close()
+        source = self._new_source()
+        self._source = source
+        self._emit(session.start_generation())
+        try:
+            source.start()
+        except OSError:
+            if self._source is source:
+                self._source = None
 
     def open(
         self, key: Hashable, panel_id: str, resume: tuple[int, int] | None
     ) -> None:
-        raise NotImplementedError
+        self._emit(self.session.open(key, panel_id, resume))
+        self._reattach()
 
     def ack(self, key: Hashable, out_gen: int, applied: int) -> None:
-        raise NotImplementedError
+        self._emit(self.session.ack(key, out_gen, applied))
+        self._reattach()
 
     def close(self, key: Hashable) -> None:
-        raise NotImplementedError
+        self.session.close(key)
 
     def resize(self, cols: int, rows: int) -> None:
-        raise NotImplementedError
+        _check_size(cols, rows)
+        session = self.session
+        self._tmux.resize_window(self._window_id, cols, rows)
+        if self._source is not None:
+            self._source.resize(cols, rows)
+        self._emit(session.resize(cols, rows))
 
     def tick(self) -> None:
-        raise NotImplementedError
+        session = self.session
+        try:
+            identity = self._tmux.identify(self._pane_id)
+        except TmuxError:
+            gone = True
+        else:
+            gone = identity.dead or identity.instance_key != self._key
+        if gone:
+            self._emit(session.end(self._now_iso()))
+        self._reattach()
 
     def stop(self) -> None:
-        raise NotImplementedError
+        source = self._source
+        self._source = None
+        if source is not None:
+            source.close()
 
 
 __all__ = [
