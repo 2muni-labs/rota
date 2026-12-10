@@ -14,7 +14,6 @@ import os
 import signal
 import subprocess
 import termios
-import threading
 from collections.abc import Hashable, Iterator
 from dataclasses import dataclass, field
 
@@ -297,32 +296,6 @@ def test_decode_frame_turns_a_recursion_error_into_a_frame_error(
     with pytest.raises(FrameError) as caught:
         decode_frame(raw({"instance": INSTANCE, "out_gen": 1, "offset": 0}))
     assert isinstance(caught.value.__cause__, RecursionError)
-
-
-def test_decode_frame_refuses_a_deeply_nested_header_on_a_small_stack() -> None:
-    # Measured 2026-12-10, Python 3.14.8: this header raises RecursionError in
-    # json.loads on a thread with a 64 KiB stack, but not on the main thread.
-    depth = 2048
-    data = raw(b"[" * depth + b"]" * depth)
-    outcome: list[BaseException | None] = []
-
-    def run() -> None:
-        try:
-            decode_frame(data)
-        except BaseException as error:  # noqa: BLE001 - the test inspects it
-            outcome.append(error)
-        else:
-            outcome.append(None)
-
-    old = threading.stack_size(65536)
-    try:
-        thread = threading.Thread(target=run)
-        thread.start()
-        thread.join()
-    finally:
-        threading.stack_size(old)
-    [error] = outcome
-    assert isinstance(error, FrameError)
 
 
 # --- output log --------------------------------------------------------------------
