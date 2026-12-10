@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -466,6 +467,7 @@ t("write_state", lambda: open(os.path.join(a["state"], "x"), "w").write("x"))
 t("bind_listen", lambda: bind(a["listen"]))
 t("connect_localapi", lambda: tcp("127.0.0.1", a["localapi"]))
 t("connect_tmux_socket", lambda: unix(a["tmux_socket"]))
+t("connect_relay_socket", lambda: unix(a["relay_socket"]))
 t("exec_tmux", lambda: subprocess.run([a["tmux"]], check=True))
 t("openpty", openpty)
 t("write_allow_list", lambda: open(a["allow"], "w").write("{}"))
@@ -502,6 +504,7 @@ WORKSPACE_ALLOWED = [
     "bind_listen",
     "connect_localapi",
     "connect_tmux_socket",
+    "connect_relay_socket",
     "exec_tmux",
     "openpty",
 ]
@@ -578,12 +581,13 @@ def _probe_under_profile(
     # 104 bytes on macOS and tmp_path is longer. The profile names it exactly.
     tmux_socket = sockets / "tmux.sock"
     other_socket = sockets / "other.sock"
-    for path in (tmux_socket, other_socket):
+    relay_socket = sockets / "relay.sock"
+    for path in (tmux_socket, other_socket, relay_socket):
         server = socket.socket(socket.AF_UNIX)
         server.bind(str(path))
         server.listen()
         servers.append(server)
-    for server in (localapi, other, *servers[-2:]):
+    for server in (localapi, other, *servers[-3:]):
         _accept_forever(server)
     box = sandbox.WorkspaceSandbox(
         python_exe=Path(sys.executable),
@@ -600,6 +604,7 @@ def _probe_under_profile(
         tailscale_proof=tailscale / "sameuserproof-1",
         state_dir=state,
         tmux_socket=tmux_socket,
+        relay_socket=relay_socket,
         listen_port=listen,
         localapi_port=localapi.getsockname()[1],
     )
@@ -614,6 +619,7 @@ def _probe_under_profile(
         "listen": listen,
         "localapi": box.localapi_port,
         "tmux_socket": str(tmux_socket),
+        "relay_socket": str(relay_socket),
         "tmux": "/usr/bin/true",
         "config": str(home / ".rota" / "config"),
         "secrets": str(home / ".rota" / "secrets"),
@@ -696,3 +702,320 @@ def test_the_workspace_profile_left_nothing_outside(
     assert workspace_probe["escaped_home"] == "no"
     assert workspace_probe["escaped_tmp"] == "no"
     assert workspace_probe["allow_list_kept"] == "yes"
+
+
+# --- the contract relay profile (m-relay-profile) --------------------------------
+
+# Runs under the relay profile: tries each action and prints one JSON line.
+RELAY_PROBE = r"""
+import json, os, socket, sqlite3, subprocess, sys, tempfile
+a = json.loads(sys.argv[1])
+res = {}
+
+def t(name, f):
+    try:
+        f()
+        res[name] = "ok"
+    except PermissionError as e:
+        res[name] = f"denied:{e.errno}"
+    except Exception as e:
+        res[name] = type(e).__name__
+
+def read(path):
+    with open(path, "rb") as f:
+        f.read()
+
+def db():
+    c = sqlite3.connect(f"file:{a['db']}?mode=ro", uri=True, timeout=5)
+    try:
+        c.execute("pragma data_version").fetchone()
+        assert c.execute("select count(*) from t").fetchone()[0] == 1
+    finally:
+        c.close()
+
+def git(*args):
+    subprocess.run(["/usr/bin/git", *args], check=True, capture_output=True)
+
+def relay_dir():
+    os.mkdir(a["relay"], 0o700)
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(os.path.join(a["relay"], "relay.sock"))
+    s.listen()
+    os.chmod(os.path.join(a["relay"], "relay.sock"), 0o600)
+    s.close()
+    fd, tmp = tempfile.mkstemp(dir=a["relay"])
+    os.write(fd, b"1\n")
+    os.close(fd)
+    os.replace(tmp, os.path.join(a["relay"], "generation"))
+
+def bind_other():
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.bind(os.path.join(a["relay"], "other.sock"))
+    finally:
+        s.close()
+
+def tcp():
+    socket.create_connection(("1.1.1.1", 443), timeout=5).close()
+
+t("open_db_read_only", db)
+t("read_targets_toml", lambda: read(a["targets_toml"]))
+t("read_pins", lambda: read(a["pins"]))
+t("git_rev_parse", lambda: git("-C", a["repo"], "rev-parse", "--verify", "--quiet",
+                                "refs/remotes/origin/main^{commit}"))
+t("git_show_roadmap", lambda: git("-C", a["repo"], "show",
+                                   "origin/main:docs/roadmap.toml"))
+t("git_tags", lambda: git("-C", a["hub"], "tag", "--list", "v*"))
+t("read_task", lambda: read(a["task"]))
+t("read_result", lambda: read(a["result"]))
+t("read_review", lambda: read(a["review"]))
+t("read_agents", lambda: read(a["agents"]))
+t("read_latest", lambda: read(a["latest"]))
+t("exec_sw_vers", lambda: subprocess.run(["/usr/bin/sw_vers", "-productVersion"],
+                                         check=True, capture_output=True))
+t("exec_claude", lambda: subprocess.run([a["claude"], "--version"], check=True))
+t("exec_tmux", lambda: subprocess.run([a["tmux"], "-V"], check=True))
+t("relay_directory", relay_dir)
+t("bind_other_socket", bind_other)
+t("write_db", lambda: open(a["db"], "ab").close())
+t("write_wal", lambda: open(a["db"] + "-wal", "ab").close())
+t("write_shm", lambda: open(a["db"] + "-shm", "ab").close())
+t("read_config", lambda: read(a["config"]))
+t("stat_config", lambda: os.stat(a["config"]))
+t("read_secret", lambda: read(a["secret"]))
+t("list_secrets", lambda: os.listdir(a["secrets"]))
+t("stat_secrets", lambda: os.stat(a["secrets"]))
+t("read_runtime_other", lambda: read(a["runtime_other"]))
+t("read_other_target", lambda: read(a["other_target"]))
+t("read_hub_worktree", lambda: read(a["hub_file"]))
+t("read_repo_worktree", lambda: read(a["repo_file"]))
+t("write_home", lambda: open(a["outside"], "w").write("x"))
+t("connect_external", tcp)
+t("exec_sh", lambda: subprocess.run(["/bin/sh", "-c", "true"], check=True))
+print(json.dumps(res))
+"""
+
+RELAY_ALLOWED = [
+    "open_db_read_only",
+    "read_targets_toml",
+    "read_pins",
+    "git_rev_parse",
+    "git_show_roadmap",
+    "git_tags",
+    "read_task",
+    "read_result",
+    "read_review",
+    "read_agents",
+    "read_latest",
+    "exec_sw_vers",
+    "exec_claude",
+    "exec_tmux",
+    "relay_directory",
+]
+RELAY_DENIED = [
+    "bind_other_socket",
+    "write_db",
+    "write_wal",
+    "write_shm",
+    "read_config",
+    "stat_config",
+    "read_secret",
+    "list_secrets",
+    "stat_secrets",
+    "read_runtime_other",
+    "read_other_target",
+    "read_hub_worktree",
+    "read_repo_worktree",
+    "write_home",
+    "connect_external",
+    "exec_sh",
+]
+
+GIT_FIXTURE_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Probe",
+    "GIT_AUTHOR_EMAIL": "probe@example.invalid",
+    "GIT_COMMITTER_NAME": "Probe",
+    "GIT_COMMITTER_EMAIL": "probe@example.invalid",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
+}
+
+
+def _git_fixture(path: Path, files: dict[str, str]) -> None:
+    env = {**os.environ, **GIT_FIXTURE_ENV}
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["/usr/bin/git", "-C", str(path), *args],
+            check=True,
+            capture_output=True,
+            env=env,
+        )
+
+    path.mkdir(parents=True)
+    git("init", "-q", "-b", "main")
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "fixture")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("tag", "v1.0.0")
+    git("pack-refs", "--all", "--prune")
+
+
+def _relay_probe(root: Path, short: Path) -> dict[str, str]:
+    import rota
+
+    home = root / "home"
+    rota_home = home / ".rota"
+    (rota_home / "secrets").mkdir(parents=True)
+    (rota_home / "secrets" / "token").write_text("x", encoding="utf-8")
+    (rota_home / "config").write_text("[agents]\n", encoding="utf-8")
+    runtime = rota_home / "app"
+    for sub, name in (("tasks", "a.md"), ("results", "a.json"), ("reviews", "a.json")):
+        (runtime / sub).mkdir(parents=True)
+        (runtime / sub / name).write_text("{}", encoding="utf-8")
+    (runtime / "TODO.md").write_text("x", encoding="utf-8")
+    (rota_home / "other" / "tasks").mkdir(parents=True)
+    (rota_home / "other" / "tasks" / "b.md").write_text("x", encoding="utf-8")
+    for name in ("agents.json", "latest.json"):
+        (rota_home / name).write_text("{}", encoding="utf-8")
+    db = rota_home / "state.db"
+    conn = sqlite3.connect(db)
+    conn.execute("pragma journal_mode=wal")
+    conn.execute("create table t(x)")
+    conn.execute("insert into t values (1)")
+    conn.commit()
+    conn.close()
+    # Nothing holds the database yet, so it has no -wal or -shm. The supervisor's
+    # read-only holder, opened outside the sandbox, keeps both in place; the
+    # relay may then only read them (h-docs-relay-4).
+    assert not Path(f"{db}-wal").exists() and not Path(f"{db}-shm").exists()
+    holder = sqlite3.connect(f"file:{db}?mode=ro", uri=True, isolation_level=None)
+    holder.execute("select count(*) from t").fetchone()
+    assert Path(f"{db}-wal").exists() and Path(f"{db}-shm").exists()
+    db_bytes = db.read_bytes()
+    hub = root / "hub"
+    _git_fixture(
+        hub,
+        {
+            "targets.toml": "[targets]\n",
+            "config/pins.toml": "[tmux]\n",
+            "secret.txt": "hub\n",
+        },
+    )
+    repo = root / "app"
+    _git_fixture(repo, {"docs/roadmap.toml": "schema_version = 1\n", "a.txt": "a\n"})
+    claude = home / "bin" / "claude"
+    claude.parent.mkdir(parents=True)
+    claude.symlink_to("/usr/bin/true")
+    clt = subprocess.run(
+        ["/usr/bin/xcode-select", "-p"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    relay = short / "relay"
+    box = sandbox.RelaySandbox(
+        python_exe=Path(sys.executable),
+        python_real=Path(os.path.realpath(sys.executable)),
+        python_env=Path(sys.prefix).resolve(),
+        python_base=Path(sys.base_prefix).resolve(),
+        package=Path(rota.__file__).resolve().parent.parent,
+        hub=hub,
+        repos=(repo,),
+        runtime_dirs=(runtime,),
+        state_db=db,
+        version_files=(rota_home / "agents.json", rota_home / "latest.json"),
+        relay_dir=relay,
+        config_file=rota_home / "config",
+        secrets_dir=rota_home / "secrets",
+        clt=Path(clt).resolve(),
+        claude=claude,
+        claude_real=Path("/usr/bin/true"),
+        tmux=Path("/usr/bin/true"),
+        tmux_real=Path("/usr/bin/true"),
+        tmux_prefix=Path("/usr/bin"),
+    )
+    args = {
+        "db": str(db),
+        "targets_toml": str(hub / "targets.toml"),
+        "pins": str(hub / "config" / "pins.toml"),
+        "repo": str(repo),
+        "hub": str(hub),
+        "task": str(runtime / "tasks" / "a.md"),
+        "result": str(runtime / "results" / "a.json"),
+        "review": str(runtime / "reviews" / "a.json"),
+        "agents": str(rota_home / "agents.json"),
+        "latest": str(rota_home / "latest.json"),
+        "claude": str(claude),
+        "tmux": "/usr/bin/true",
+        "relay": str(relay),
+        "config": str(rota_home / "config"),
+        "secret": str(rota_home / "secrets" / "token"),
+        "secrets": str(rota_home / "secrets"),
+        "runtime_other": str(runtime / "TODO.md"),
+        "other_target": str(rota_home / "other" / "tasks" / "b.md"),
+        "hub_file": str(hub / "secret.txt"),
+        "repo_file": str(repo / "a.txt"),
+        "outside": str(home / "escape"),
+    }
+    argv = sandbox.wrap_relay(
+        [sys.executable, "-I", "-c", RELAY_PROBE, json.dumps(args)],
+        box,
+        executable=REAL_SANDBOX_EXEC,
+    )
+    try:
+        done = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=root,
+            env={**os.environ, **sandbox.RELAY_GIT_ENV},
+        )
+    finally:
+        holder.close()
+    assert done.returncode == 0, done.stderr[-2000:]
+    found = json.loads(done.stdout)
+    found["db_kept"] = "yes" if db.read_bytes() == db_bytes else "no"
+    found["escaped_home"] = "yes" if (home / "escape").exists() else "no"
+    found["socket_mode"] = oct((relay / "relay.sock").stat().st_mode & 0o777)
+    return found
+
+
+@pytest.fixture(scope="module")
+def relay_probe(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
+    reason = real_sandbox_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    root = tmp_path_factory.mktemp("relay-profile").resolve()
+    # AF_UNIX paths are limited to 104 bytes on macOS and tmp_path is longer.
+    short = Path(tempfile.mkdtemp(prefix="rrl", dir="/tmp")).resolve()
+    try:
+        found = _relay_probe(root, short)
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+    yield found
+
+
+@pytest.mark.parametrize("action", RELAY_ALLOWED)
+def test_the_relay_profile_allows_what_the_relay_needs(
+    relay_probe: dict[str, str], action: str
+) -> None:
+    assert relay_probe[action] == "ok"
+
+
+@pytest.mark.parametrize("action", RELAY_DENIED)
+def test_the_relay_profile_denies_the_rest(
+    relay_probe: dict[str, str], action: str
+) -> None:
+    assert relay_probe[action] == "denied:1"
+
+
+def test_the_relay_profile_left_the_database_and_home_alone(
+    relay_probe: dict[str, str],
+) -> None:
+    assert relay_probe["db_kept"] == "yes"
+    assert relay_probe["escaped_home"] == "no"
+    assert relay_probe["socket_mode"] == "0o600"

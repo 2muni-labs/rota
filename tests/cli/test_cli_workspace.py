@@ -51,6 +51,7 @@ BOX = sandbox.WorkspaceSandbox(
     tailscale_proof=Path("/Library/Tailscale/sameuserproof-41112"),
     state_dir=Path("/home/u/.rota/workspace"),
     tmux_socket=Path("/home/u/.rota/workspace/tmux.sock"),
+    relay_socket=Path("/home/u/.rota/relay/relay.sock"),
     listen_port=9443,
     localapi_port=41112,
 )
