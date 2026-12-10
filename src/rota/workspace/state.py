@@ -228,7 +228,9 @@ class Workspace:
 
     def record_terminals(self, target: str, terminals: list[dict]) -> dict:
         """Number and keep a terminals event for one target; return a copy."""
-        raise NotImplementedError
+        return self._record(
+            {"kind": "terminals", "target": target, "terminals": terminals}
+        )
 
     def _welcome_events(self, mode: str, from_seq: int) -> dict:
         return {"stream_gen": self.stream_gen, "mode": mode, "from_seq": from_seq}

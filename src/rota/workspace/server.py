@@ -23,7 +23,7 @@ from typing import Protocol
 from rota.workspace import auth, websocket
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 0
+PROTOCOL_MINOR = 1
 WS_PATH = "/ws"
 DEFAULT_PORT = 8443
 MAX_REQUEST_HEAD = 16384
@@ -787,3 +787,9 @@ async def serve(
         async with asyncio.TaskGroup() as group:
             group.create_task(server.recheck_loop())
             group.create_task(listener.serve_forever())
+            for start in background:
+                group.create_task(_await(start()))
+
+
+async def _await(awaitable: Awaitable[None]) -> None:
+    await awaitable
