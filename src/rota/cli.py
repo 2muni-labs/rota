@@ -1,6 +1,7 @@
 """The rota command line: subcommands, one-line JSON output and exit codes."""
 
 import argparse
+import asyncio
 import importlib.metadata
 import json
 import os
@@ -33,6 +34,7 @@ from rota import (
     lifecycle,
     plans,
     prflow,
+    relay,
     render,
     review,
     roadmap,
@@ -221,6 +223,9 @@ def _parser() -> argparse.ArgumentParser:
     sandbox_run.add_argument("--dir")
     commands.add_parser("workspace").add_subparsers(
         dest="workspace_command", required=True
+    ).add_parser("serve")
+    commands.add_parser("relay").add_subparsers(
+        dest="relay_command", required=True
     ).add_parser("serve")
     sandbox_run.add_argument("argv", nargs=argparse.REMAINDER)
     track = commands.add_parser("track").add_subparsers(
@@ -943,6 +948,72 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
     return 0, {}
 
 
+def _relay_serve() -> tuple[int, dict[str, object]]:
+    """Serve the contract relay until SIGTERM or SIGINT (ADR 0057, 4.15)."""
+    rota_home, hub = _environment("relay", require_hub=True)
+    assert hub is not None
+    targets = config.load_targets(hub / "targets.toml")
+    directory = relay.relay_dir(rota_home)
+    try:
+        relay.prepare_dir(directory)
+        generation = relay.next_generation(directory)
+        conn = relay.open_readonly(config.state_db_path(rota_home))
+    except relay.RelayError as exc:
+        return 64, {"ok": False, "error": "refused", "message": str(exc)}
+
+    def read_roadmap(conn: sqlite3.Connection, name: str) -> dict[str, object]:
+        target = targets[name]
+        return roadmap.build_report(
+            conn,
+            target=name,
+            repo=target.path,
+            default_branch=target.default_branch,
+        )
+
+    def read_versions() -> dict[str, object]:
+        settings = config.load_config(rota_home)
+        tmux = shutil.which("tmux")
+        return versions.build_report(
+            rota_home=rota_home,
+            hub=hub,
+            claude_path=settings.claude_path,
+            tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
+            rota_version=importlib.metadata.version("rota"),
+        )
+
+    async def serve() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(number, stop.set)
+        try:
+            state = relay.Relay(generation)
+            watcher = relay.Watcher(
+                conn,
+                state,
+                rota_home=rota_home,
+                targets=list(targets),
+                roadmap=read_roadmap,
+                versions=read_versions,
+                version_files=[
+                    selfcheck.agents_state_path(rota_home),
+                    rota_home / "latest.json",
+                ],
+            )
+            await relay.run(directory, relay.RelayServer(state), watcher, stop=stop)
+        finally:
+            for number in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(number)
+
+    try:
+        asyncio.run(serve())
+    except relay.RelayError as exc:
+        return 64, {"ok": False, "error": "refused", "message": str(exc)}
+    finally:
+        conn.close()
+    return 0, {}
+
+
 def _execute(
     args: argparse.Namespace, secrets: list[str]
 ) -> tuple[int, dict[str, object]]:
@@ -977,6 +1048,8 @@ def _execute(
     if args.command == "workspace":
         rota_home, _ = _environment(args.command)
         return _workspace_serve(rota_home)
+    if args.command == "relay":
+        return _relay_serve()
     if args.command == "fulltest":
         return _fulltest(args)
     if args.command == "upgrade":
@@ -1312,6 +1385,8 @@ def _command(
             if doctor_line is not None:
                 lines.append(doctor_line)
             return 0, {"lines": lines}
+        if session_target is None:
+            return 0, relay.status_body(conn, now=now)
         return 0, {
             "tasks": [render.status_row(task, now) for task in tasks],
             "blocked_chains": [asdict(chain) for chain in chains],
