@@ -19,8 +19,10 @@ LABELS: Final = (
     "rota.fulltest",
     "rota.upgrade",
     "rota.resume",
+    "rota.relay",
     "rota.workspace",
 )
+RELAY_LABEL: Final = "rota.relay"
 WORKSPACE_LABEL: Final = "rota.workspace"
 LAUNCHCTL: Final = "/bin/launchctl"
 PLUTIL: Final = "/usr/bin/plutil"
@@ -95,6 +97,8 @@ def agent_plist(
             arguments = [str(rota), "upgrade", "--resume-only"]
             schedule = {"StartInterval": 60}
             uv = None
+        case "rota.relay":
+            raise NotImplementedError
         case "rota.workspace":
             arguments = [str(rota), "workspace", "serve"]
             schedule = {"RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}}
@@ -233,6 +237,16 @@ def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
     except OSError, subprocess.SubprocessError:
         return "failed"
     return workspace_restart_status(result.returncode)
+
+
+def relay_kill_argv(uid: int) -> list[str]:
+    """The launchctl command that stops the relay agent so KeepAlive restarts it."""
+    raise NotImplementedError
+
+
+def restart_relay(*, uid: int, run: Runner = run_command) -> str:
+    """Stop the contract relay so that launchd starts it again (KeepAlive)."""
+    raise NotImplementedError
 
 
 def uninstall(*, home: Path, uid: int, run: Runner = run_command) -> ServiceReport:

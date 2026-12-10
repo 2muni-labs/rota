@@ -15,6 +15,7 @@ from rota.service import (
     agent_path,
     agent_plist,
     install,
+    restart_relay,
     restart_workspace,
     restore,
     run_command,
@@ -122,10 +123,10 @@ def test_a_uv_beside_tmux_is_not_repeated() -> None:
     )
 
 
-NO_UV = ("rota.resume", "rota.workspace")
+NO_UV = ("rota.resume", "rota.relay", "rota.workspace")
 
 
-def test_every_plist_but_resume_and_workspace_carries_the_uv_directory() -> None:
+def test_every_plist_but_resume_relay_and_workspace_carries_the_uv_directory() -> None:
     for label in LABELS:
         if label in NO_UV:
             continue
@@ -134,7 +135,7 @@ def test_every_plist_but_resume_and_workspace_carries_the_uv_directory() -> None
 
 
 @pytest.mark.parametrize("label", NO_UV)
-def test_the_resume_and_workspace_agents_never_carry_uv(label: str) -> None:
+def test_the_resume_relay_and_workspace_agents_never_carry_uv(label: str) -> None:
     environment = plist(label, uv=UV)["EnvironmentVariables"]
     assert environment == {
         "ROTA_HUB": str(HUB),
@@ -191,8 +192,10 @@ def test_the_labels_match_the_design() -> None:
         "rota.fulltest",
         "rota.upgrade",
         "rota.resume",
+        "rota.relay",
         "rota.workspace",
     )
+    assert service.RELAY_LABEL == "rota.relay"
     assert service.WORKSPACE_LABEL == "rota.workspace"
 
 
@@ -206,6 +209,7 @@ def test_the_labels_match_the_design() -> None:
         ("rota.fulltest", ["fulltest", "--all"]),
         ("rota.upgrade", ["upgrade", "--auto"]),
         ("rota.resume", ["upgrade", "--resume-only"]),
+        ("rota.relay", ["relay", "serve"]),
         ("rota.workspace", ["workspace", "serve"]),
     ],
 )
@@ -293,6 +297,30 @@ def test_the_workspace_agent_runs_at_load_and_again_after_a_failure() -> None:
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
     }
+
+
+def test_the_relay_agent_runs_at_load_and_again_after_a_failure() -> None:
+    # Measured on macOS 15.8.3: a program that ends with 143 after
+    # launchctl kill TERM is started again about 11 s later; one that ends with 0
+    # is not. rota relay serve ends with 128 + the signal for that reason.
+    assert schedule_keys(plist("rota.relay")) == {
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+    }
+
+
+def test_the_relay_agent_passes_a_custom_rota_home() -> None:
+    environment = plist("rota.relay", custom_rota_home=True, uv=UV)[
+        "EnvironmentVariables"
+    ]
+    assert environment == {
+        "ROTA_HUB": str(HUB),
+        "PATH": agent_path(rota=ROTA, tmux=TMUX),
+        "ROTA_HOME": "/home/u/.rota",
+    }
+    value = plist("rota.relay")
+    assert value["StandardOutPath"] == "/home/u/.rota/service/rota.relay.log"
+    assert value["StandardErrorPath"] == "/home/u/.rota/service/rota.relay.log"
 
 
 def test_the_workspace_agent_passes_a_custom_rota_home() -> None:
@@ -472,10 +500,11 @@ def test_the_report_holds_no_command_output(
     assert "private" not in str(run_install(fake, home, rota_home))
 
 
-# install without the workspace server
+# install without the workspace server: neither the relay nor the server
 
 
-WITHOUT = tuple(label for label in LABELS if label != "rota.workspace")
+SKIPPED = ("rota.relay", "rota.workspace")
+WITHOUT = tuple(label for label in LABELS if label not in SKIPPED)
 
 
 @pytest.mark.parametrize("kwargs", [{"workspace": False}, {}])
@@ -493,14 +522,20 @@ def test_install_skips_the_workspace_agent_without_its_config(
         run=fake,
         **kwargs,  # type: ignore[arg-type]
     )
-    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=("rota.workspace",))
+    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=SKIPPED)
     assert fake.steps() == [
         *(
             (step, label)
             for label in WITHOUT
             for step in ("bootout", "lint", "bootstrap")
         ),
+        ("bootout", "rota.relay"),
         ("bootout", "rota.workspace"),
+    ]
+    assert fake.calls[-2] == [
+        "/bin/launchctl",
+        "bootout",
+        f"gui/{UID}/rota.relay",
     ]
     assert fake.calls[-1] == [
         "/bin/launchctl",
@@ -517,13 +552,16 @@ def test_install_without_the_config_removes_an_earlier_workspace_agent(
 ) -> None:
     run_install(fake, home, rota_home)
     assert (agents(home) / "rota.workspace.plist").exists()
+    assert (agents(home) / "rota.relay.plist").exists()
     other = agents(home) / "other.plist"
     other.write_bytes(b"other")
     fake.calls.clear()
     report = run_install(fake, home, rota_home, workspace=False)
-    assert report.skipped == ("rota.workspace",)
+    assert report.skipped == SKIPPED
     assert "rota.workspace" not in report.done
+    assert "rota.relay" not in report.done
     assert not (agents(home) / "rota.workspace.plist").exists()
+    assert not (agents(home) / "rota.relay.plist").exists()
     assert other.read_bytes() == b"other"
     assert fake.steps()[-1] == ("bootout", "rota.workspace")
 
@@ -531,9 +569,10 @@ def test_install_without_the_config_removes_an_earlier_workspace_agent(
 def test_a_workspace_agent_that_is_not_loaded_is_still_skipped(
     fake: FakeRun, home: Path, rota_home: Path
 ) -> None:
+    fake.codes[("bootout", "rota.relay")] = 3
     fake.codes[("bootout", "rota.workspace")] = 3
     report = run_install(fake, home, rota_home, workspace=False)
-    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=("rota.workspace",))
+    assert report == ServiceReport(ok=True, done=WITHOUT, skipped=SKIPPED)
 
 
 @pytest.mark.parametrize(
@@ -549,9 +588,30 @@ def test_a_failed_workspace_bootout_stops_and_keeps_its_plist(
     assert report == ServiceReport(
         ok=False,
         done=WITHOUT,
+        skipped=("rota.relay",),
         failed=(f"rota.workspace bootout {reason}",),
     )
     assert (agents(home) / "rota.workspace.plist").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"), [(5, "exit=5"), (OSError("private"), "OSError")]
+)
+def test_a_failed_relay_bootout_stops_and_keeps_its_plist(
+    fake: FakeRun, home: Path, rota_home: Path, code: int | Exception, reason: str
+) -> None:
+    run_install(fake, home, rota_home)
+    fake.calls.clear()
+    fake.codes[("bootout", "rota.relay")] = code
+    report = run_install(fake, home, rota_home, workspace=False)
+    assert report == ServiceReport(
+        ok=False,
+        done=WITHOUT,
+        failed=(f"rota.relay bootout {reason}",),
+    )
+    assert (agents(home) / "rota.relay.plist").exists()
+    assert (agents(home) / "rota.workspace.plist").exists()
+    assert fake.steps()[-1] == ("bootout", "rota.relay")
 
 
 def test_install_with_the_config_loads_the_workspace_agent_last(
@@ -559,7 +619,10 @@ def test_install_with_the_config_loads_the_workspace_agent_last(
 ) -> None:
     report = run_install(fake, home, rota_home, workspace=True)
     assert report == ServiceReport(ok=True, done=LABELS)
-    assert fake.steps()[-3:] == [
+    assert fake.steps()[-6:] == [
+        ("bootout", "rota.relay"),
+        ("lint", "rota.relay"),
+        ("bootstrap", "rota.relay"),
         ("bootout", "rota.workspace"),
         ("lint", "rota.workspace"),
         ("bootstrap", "rota.workspace"),
@@ -567,6 +630,10 @@ def test_install_with_the_config_loads_the_workspace_agent_last(
     value = plistlib.loads(fake.plist_at_bootstrap["rota.workspace"])
     assert value == agent_plist(
         "rota.workspace", rota=ROTA, tmux=TMUX, hub=HUB, rota_home=rota_home
+    )
+    value = plistlib.loads(fake.plist_at_bootstrap["rota.relay"])
+    assert value == agent_plist(
+        "rota.relay", rota=ROTA, tmux=TMUX, hub=HUB, rota_home=rota_home
     )
 
 
@@ -603,6 +670,49 @@ def test_restart_workspace_never_uses_kickstart(fake: FakeRun) -> None:
     for code in (0, 113, 5):
         fake.codes["kill"] = code
         restart_workspace(uid=UID, run=fake)
+    assert all(argv[1] == "kill" for argv in fake.calls)
+
+
+# restart_relay
+
+
+def test_relay_kill_argv_names_the_relay_agent() -> None:
+    assert service.relay_kill_argv(UID) == [
+        "/bin/launchctl",
+        "kill",
+        "TERM",
+        f"gui/{UID}/rota.relay",
+    ]
+
+
+def test_restart_relay_sends_term_to_the_agent(fake: FakeRun) -> None:
+    assert restart_relay(uid=UID, run=fake) == "restarted"
+    assert fake.calls == [["/bin/launchctl", "kill", "TERM", f"gui/{UID}/rota.relay"]]
+
+
+@pytest.mark.parametrize(
+    ("code", "result"),
+    [
+        (0, "restarted"),
+        (113, "not_loaded"),
+        (3, "failed"),
+        (1, "failed"),
+        (OSError("private"), "failed"),
+        (subprocess.TimeoutExpired(["launchctl"], 30), "failed"),
+    ],
+)
+def test_restart_relay_reads_the_measured_exit_codes(
+    fake: FakeRun, code: int | Exception, result: str
+) -> None:
+    fake.codes["kill"] = code
+    assert restart_relay(uid=UID, run=fake) == result
+    assert len(fake.calls) == 1
+
+
+def test_restart_relay_never_uses_kickstart(fake: FakeRun) -> None:
+    for code in (0, 113, 5):
+        fake.codes["kill"] = code
+        restart_relay(uid=UID, run=fake)
     assert all(argv[1] == "kill" for argv in fake.calls)
 
 
@@ -644,6 +754,7 @@ def test_uninstall_keeps_a_plist_it_could_not_unload_and_continues(
             "rota.fulltest",
             "rota.upgrade",
             "rota.resume",
+            "rota.relay",
             "rota.workspace",
         ),
         failed=("rota.session bootout exit=5",),

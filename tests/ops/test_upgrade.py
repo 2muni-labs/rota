@@ -163,6 +163,8 @@ class FakeRunner:
     broken: dict[str, str] = field(default_factory=dict)
     migrate: dict[str, int] = field(default_factory=dict)
     launchctl: int | Exception = 0
+    # A result for one agent label, over launchctl, e.g. {"rota.relay": 113}.
+    launchctl_for: dict[str, int | Exception] = field(default_factory=dict)
 
     def __call__(
         self, args: Sequence[str], *, timeout: float, input: str | None = None
@@ -170,9 +172,11 @@ class FakeRunner:
         args = list(args)
         self.calls.append(Call(args=args, timeout=timeout, input=input))
         if args[0] == "/bin/launchctl":
-            if isinstance(self.launchctl, Exception):
-                raise self.launchctl
-            return subprocess.CompletedProcess(args, self.launchctl, "", "kill-said")
+            label = args[-1].rsplit("/", 1)[-1]
+            result = self.launchctl_for.get(label, self.launchctl)
+            if isinstance(result, Exception):
+                raise result
+            return subprocess.CompletedProcess(args, result, "", "kill-said")
         if args[0] == str(UV):
             version = args[-1].rsplit("@v", 1)[1]
             if version in self.timeout_install:
@@ -1042,6 +1046,8 @@ def test_the_lock_is_released_after_a_run(world: World) -> None:
 # Workspace server restart (m-ws-service)
 
 KILL = ["/bin/launchctl", "kill", "TERM", "gui/501/rota.workspace"]
+RELAY_KILL = ["/bin/launchctl", "kill", "TERM", "gui/501/rota.relay"]
+BOTH = [Call(RELAY_KILL, 30, None), Call(KILL, 30, None)]
 
 
 def kills(world: World) -> list[Call]:
@@ -1052,13 +1058,15 @@ def test_an_install_restarts_the_workspace_server_last(world: World) -> None:
     world.repos.release_tag("v0.27.0")
     world.uid = 501
     report = world.run()
-    assert (report.outcome, report.workspace_restart) == (
+    assert (report.outcome, report.relay_restart, report.workspace_restart) == (
         UpgradeOutcome.INSTALLED,
         "restarted",
+        "restarted",
     )
-    assert kills(world) == [Call(KILL, 30, None)]
-    # After the post-install checks, which run the new rota.
-    assert world.runner.calls[-1] == Call(KILL, 30, None)
+    # The relay first, then the server; after the post-install checks, which
+    # run the new rota.
+    assert kills(world) == BOTH
+    assert world.runner.calls[-2:] == BOTH
     assert EXIT_CODES[report.outcome] == 0
 
 
@@ -1067,13 +1075,19 @@ def test_a_rollback_restarts_the_workspace_server_too(world: World) -> None:
     world.runner.broken[NEW] = "versions"
     world.uid = 501
     report = world.run()
-    assert (report.outcome, report.reason, report.workspace_restart) == (
+    assert (
+        report.outcome,
+        report.reason,
+        report.relay_restart,
+        report.workspace_restart,
+    ) == (
         UpgradeOutcome.ROLLED_BACK,
         "check_versions",
         "restarted",
+        "restarted",
     )
-    assert kills(world) == [Call(KILL, 30, None)]
-    assert world.runner.calls[-1] == Call(KILL, 30, None)
+    assert kills(world) == BOTH
+    assert world.runner.calls[-2:] == BOTH
     assert EXIT_CODES[report.outcome] == 20
 
 
@@ -1100,6 +1114,7 @@ def test_a_restart_result_never_changes_the_outcome(
         tag="v0.27.0",
         backup=report.backup,
         hub_updated=True,
+        relay_restart=restart,
         workspace_restart=restart,
     )
     assert world.pauses() == []
@@ -1107,11 +1122,49 @@ def test_a_restart_result_never_changes_the_outcome(
     assert "kill-said" not in json.dumps(dataclasses.asdict(report))
 
 
+@pytest.mark.parametrize(
+    ("result", "restart"),
+    [
+        (113, "not_loaded"),
+        (5, "failed"),
+        (OSError("kill-said"), "failed"),
+        (subprocess.TimeoutExpired(RELAY_KILL, 30), "failed"),
+    ],
+)
+def test_a_failed_relay_restart_still_restarts_the_server(
+    world: World, result: int | Exception, restart: str
+) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    world.runner.launchctl_for["rota.relay"] = result
+    report = world.run()
+    assert (report.outcome, report.relay_restart, report.workspace_restart) == (
+        UpgradeOutcome.INSTALLED,
+        restart,
+        "restarted",
+    )
+    assert kills(world) == BOTH
+    assert "kill-said" not in json.dumps(dataclasses.asdict(report))
+
+
+def test_a_failed_server_restart_keeps_the_relay_result(world: World) -> None:
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    world.runner.launchctl_for["rota.workspace"] = 113
+    report = world.run()
+    assert (report.relay_restart, report.workspace_restart) == (
+        "restarted",
+        "not_loaded",
+    )
+    assert kills(world) == BOTH
+
+
 def test_the_record_keeps_the_restart_in_the_last_report_only(world: World) -> None:
     world.repos.release_tag("v0.27.0")
     world.uid = 501
     world.run()
     record = world.record()
+    assert record["last"]["relay_restart"] == "restarted"
     assert record["last"]["workspace_restart"] == "restarted"
     assert set(record) == {"last", "installed_at", "tags"}
 
@@ -1120,7 +1173,7 @@ def test_without_a_uid_nothing_is_restarted(world: World) -> None:
     world.repos.release_tag("v0.27.0")
     report = world.run()
     assert report.outcome == UpgradeOutcome.INSTALLED
-    assert report.workspace_restart is None
+    assert (report.relay_restart, report.workspace_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1128,7 +1181,7 @@ def test_no_restart_when_nothing_is_installed(world: World) -> None:
     world.uid = 501
     report = world.run()
     assert report.outcome == UpgradeOutcome.NONE
-    assert report.workspace_restart is None
+    assert (report.relay_restart, report.workspace_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1138,7 +1191,7 @@ def test_no_restart_when_refused(world: World) -> None:
     world.uid = 501
     report = world.run()
     assert (report.outcome, report.reason) == (UpgradeOutcome.REFUSED, "no_release")
-    assert report.workspace_restart is None
+    assert (report.relay_restart, report.workspace_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1151,6 +1204,7 @@ def test_no_restart_when_busy_or_dry_run(world: World) -> None:
     busy = world.run()
     assert busy.outcome == UpgradeOutcome.BUSY
     assert (report.workspace_restart, busy.workspace_restart) == (None, None)
+    assert (report.relay_restart, busy.relay_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1163,6 +1217,7 @@ def test_no_restart_when_disabled_or_failed(world: World) -> None:
     failed = world.run()
     assert (failed.outcome, failed.reason) == (UpgradeOutcome.FAILED, "uv_missing")
     assert (disabled.workspace_restart, failed.workspace_restart) == (None, None)
+    assert (disabled.relay_restart, failed.relay_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1172,7 +1227,7 @@ def test_a_failed_rollback_does_not_restart(world: World) -> None:
     world.uid = 501
     report = world.run()
     assert report.outcome == UpgradeOutcome.FAILED
-    assert report.workspace_restart is None
+    assert (report.relay_restart, report.workspace_restart) == (None, None)
     assert kills(world) == []
 
 
@@ -1180,5 +1235,5 @@ def test_resume_only_never_restarts(world: World) -> None:
     world.uid = 501
     report = run_resume_only(world.conn, world.env(), enabled=True)
     assert report.outcome == UpgradeOutcome.NONE
-    assert report.workspace_restart is None
+    assert (report.relay_restart, report.workspace_restart) == (None, None)
     assert kills(world) == []

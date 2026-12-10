@@ -84,6 +84,7 @@ class UpgradeReport:
     resumed: tuple[str, ...] = ()
     stale: tuple[str, ...] = ()
     stuck: tuple[str, ...] = ()
+    relay_restart: str | None = None
     workspace_restart: str | None = None
 
 
