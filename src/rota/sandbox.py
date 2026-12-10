@@ -13,9 +13,10 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import rota
 
@@ -246,6 +247,7 @@ class WorkspaceSandbox:
     tailscale_proof: Path
     state_dir: Path
     tmux_socket: Path
+    relay_socket: Path
     listen_port: int
     localapi_port: int
 
@@ -344,3 +346,65 @@ def workspace_sandbox(
         listen_port=listen_port,
         localapi_port=localapi_port,
     )
+
+
+# The contract relay's profile (security design chapter 5, m-relay-profile,
+# technical design 4.15). Measured on macOS 15.8.3 on 2026-12-10.
+RELAY_GIT_ENV: Final[Mapping[str, str]] = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+XCODE_SELECT: Final = "/usr/bin/xcode-select"
+RELAY_SOCKET_NAME: Final = "relay.sock"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RelaySandbox:
+    """The parameters of the relay profile for one relay start."""
+
+    python_exe: Path
+    python_real: Path
+    python_env: Path
+    python_base: Path
+    package: Path
+    hub: Path
+    repos: tuple[Path, ...]
+    runtime_dirs: tuple[Path, ...]
+    state_db: Path
+    version_files: tuple[Path, ...]
+    relay_dir: Path
+    config_file: Path
+    secrets_dir: Path
+    clt: Path | None
+    claude: Path | None
+    claude_real: Path | None
+    tmux: Path | None
+    tmux_real: Path | None
+    tmux_prefix: Path | None
+
+
+def relay_profile(box: RelaySandbox) -> str:
+    """Return the relay profile text for box; every path is a parameter."""
+    raise NotImplementedError
+
+
+def wrap_relay(argv: Sequence[str], box: RelaySandbox, *, executable: str) -> list[str]:
+    """Return argv run under the relay profile with box as its parameters."""
+    raise NotImplementedError
+
+
+def relay_sandbox(
+    *,
+    rota_home: Path,
+    hub: Path,
+    targets: Mapping[str, Path],
+    state_db: Path,
+    version_files: Sequence[Path],
+    relay_dir: Path,
+    config_file: Path,
+    claude: Path | None,
+    tmux: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> RelaySandbox:
+    """Collect the relay profile parameters outside the sandbox."""
+    raise NotImplementedError

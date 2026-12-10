@@ -32,6 +32,7 @@ PARAMS = [
     "TAILSCALE_PROOF",
     "STATE_DIR",
     "TMUX_SOCKET",
+    "RELAY_SOCKET",
     "LISTEN",
     "LOCALAPI",
 ]
@@ -51,6 +52,7 @@ BOX = WorkspaceSandbox(
     tailscale_proof=Path("/Library/Tailscale/sameuserproof-41112"),
     state_dir=Path("/home/u/.rota/workspace"),
     tmux_socket=Path("/home/u/.rota/workspace/tmux.sock"),
+    relay_socket=Path("/home/u/.rota/relay/relay.sock"),
     listen_port=9443,
     localapi_port=41112,
 )
@@ -83,6 +85,8 @@ def test_the_profile_opens_the_network_only_for_its_parameters() -> None:
         '(allow network-outbound (remote tcp (param "LOCALAPI")))',
         "(allow network-outbound (remote unix-socket"
         ' (path-literal (param "TMUX_SOCKET"))))',
+        "(allow network-outbound (remote unix-socket"
+        ' (path-literal (param "RELAY_SOCKET"))))',
     ]
 
 
@@ -158,6 +162,8 @@ def test_wrap_workspace_passes_every_parameter_in_order() -> None:
         "STATE_DIR=/home/u/.rota/workspace",
         "-D",
         "TMUX_SOCKET=/home/u/.rota/workspace/tmux.sock",
+        "-D",
+        "RELAY_SOCKET=/home/u/.rota/relay/relay.sock",
         "-D",
         "LISTEN=*:9443",
         "-D",
@@ -266,6 +272,7 @@ def test_workspace_sandbox_collects_the_parameters(
         tailscale_proof=tailscale.resolve() / "sameuserproof-41112",
         state_dir=state,
         tmux_socket=state / "tmux.sock",
+        relay_socket=(tmp_path / "rota-home").resolve() / "relay" / "relay.sock",
         listen_port=9443,
         localapi_port=41112,
     )

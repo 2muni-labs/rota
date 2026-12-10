@@ -224,9 +224,13 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("workspace").add_subparsers(
         dest="workspace_command", required=True
     ).add_parser("serve")
-    commands.add_parser("relay").add_subparsers(
+    relay_commands = commands.add_parser("relay").add_subparsers(
         dest="relay_command", required=True
-    ).add_parser("serve")
+    )
+    relay_commands.add_parser("serve")
+    relay_run = relay_commands.add_parser("run")
+    relay_run.add_argument("--claude", type=Path)
+    relay_run.add_argument("--tmux", type=Path)
     sandbox_run.add_argument("argv", nargs=argparse.REMAINDER)
     track = commands.add_parser("track").add_subparsers(
         dest="track_command", required=True
@@ -948,6 +952,16 @@ def _workspace_serve(rota_home: Path) -> tuple[int, dict[str, object]]:
     return 0, {}
 
 
+def _relay_start() -> tuple[int, dict[str, object]]:
+    """rota relay serve: resolve outside, then exec rota relay run under the profile."""
+    raise NotImplementedError
+
+
+def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, object]]:
+    """rota relay run: the relay itself, inside its profile; never reads the config."""
+    raise NotImplementedError
+
+
 def _relay_serve() -> tuple[int, dict[str, object]]:
     """Serve the contract relay until SIGTERM or SIGINT (ADR 0057, 4.15)."""
     rota_home, hub = _environment("relay", require_hub=True)
@@ -1049,7 +1063,9 @@ def _execute(
         rota_home, _ = _environment(args.command)
         return _workspace_serve(rota_home)
     if args.command == "relay":
-        return _relay_serve()
+        if args.relay_command == "run":
+            return _relay_run(args.claude, args.tmux)
+        return _relay_start()
     if args.command == "fulltest":
         return _fulltest(args)
     if args.command == "upgrade":
