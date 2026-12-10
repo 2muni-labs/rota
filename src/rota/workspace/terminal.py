@@ -137,7 +137,7 @@ def decode_frame(data: bytes) -> tuple[dict[str, object], bytes]:
         raise FrameError("header length out of range")
     try:
         header = json.loads(bytes(data[4 : 4 + size]).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise FrameError("header is not UTF-8 JSON") from error
     if not isinstance(header, dict) or set(header) != set(_HEADER_KEYS):
         raise FrameError("header must hold exactly instance, out_gen and offset")
@@ -498,7 +498,7 @@ class PtySource:
         master, slave = self._openpty()
         try:
             self._set_winsize(slave, self._cols, self._rows)
-            self._proc = self._popen(
+            proc = self._popen(
                 self._argv,
                 stdin=slave,
                 stdout=slave,
@@ -508,14 +508,27 @@ class PtySource:
                 close_fds=True,
                 preexec_fn=_take_controlling_terminal,
             )
-        except OSError:
+        except Exception:
             os.close(master)
             os.close(slave)
             raise
-        os.close(slave)
-        os.set_blocking(master, False)
-        self._master = master
-        self._loop.add_reader(master, self._readable)
+        self._proc = proc
+        slave_open = True
+        try:
+            os.close(slave)
+            slave_open = False
+            os.set_blocking(master, False)
+            self._master = master
+            self._loop.add_reader(master, self._readable)
+        except Exception:
+            self._closed = True
+            self._master = None
+            self._loop.remove_reader(master)
+            os.close(master)
+            if slave_open:
+                os.close(slave)
+            self._stop(proc)
+            raise
 
     def _release(self) -> None:
         master = self._master
@@ -549,7 +562,17 @@ class PtySource:
             self._on_data(b"".join(chunks))
         if ended and self._master is not None and not self._closed:
             self._release()
+            proc = self._proc
+            if proc is not None and proc.poll() is None:
+                try:
+                    self._killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
             self._on_exit()
+
+    def reap(self) -> bool:
+        proc = self._proc
+        return proc is None or proc.poll() is not None
 
     def resize(self, cols: int, rows: int) -> None:
         if self._master is None:
@@ -561,8 +584,11 @@ class PtySource:
             return
         self._closed = True
         self._release()
-        proc = self._proc
-        if proc is None or proc.poll() is not None:
+        if self._proc is not None:
+            self._stop(self._proc)
+
+    def _stop(self, proc: subprocess.Popen[bytes]) -> None:
+        if proc.poll() is not None:
             return
         self._signal(proc.pid, signal.SIGTERM)
         try:
@@ -608,6 +634,7 @@ class PaneTerminal:
         self._now_iso = now_iso
         self._session: Session | None = None
         self._source: PtySource | None = None
+        self._unreaped: list[PtySource] = []
         self._window_id = ""
         self._key: tuple[int, str, str, int] | None = None
         self._last_attach = 0.0
@@ -617,6 +644,10 @@ class PaneTerminal:
         if self._session is None:
             raise RuntimeError("PaneTerminal.start() has not run")
         return self._session
+
+    @property
+    def unreaped(self) -> int:
+        return len(self._unreaped)
 
     def _emit(self, sends: list[Send]) -> None:
         if sends:
@@ -633,6 +664,7 @@ class PaneTerminal:
         def on_exit() -> None:
             if holder and holder[0] is self._source:
                 self._source = None
+                self._unreaped.append(holder[0])
 
         source = self._factory(
             self._tmux.attach_argv(self._window_id),
@@ -666,7 +698,7 @@ class PaneTerminal:
         self._source = source
         try:
             source.start()
-        except OSError:
+        except OSError, subprocess.SubprocessError:
             self._source = None
         return session
 
@@ -698,7 +730,7 @@ class PaneTerminal:
         self._emit(session.start_generation())
         try:
             source.start()
-        except OSError:
+        except OSError, subprocess.SubprocessError:
             if self._source is source:
                 self._source = None
 
@@ -724,6 +756,7 @@ class PaneTerminal:
         self._emit(session.resize(cols, rows))
 
     def tick(self) -> None:
+        self._unreaped = [source for source in self._unreaped if not source.reap()]
         session = self.session
         try:
             identity = self._tmux.identify(self._pane_id)
@@ -739,6 +772,10 @@ class PaneTerminal:
         source = self._source
         self._source = None
         if source is not None:
+            source.close()
+        unreaped = self._unreaped
+        self._unreaped = []
+        for source in unreaped:
             source.close()
 
 

@@ -286,6 +286,18 @@ def test_decode_frame_refuses_a_bad_frame(data: bytes) -> None:
         decode_frame(data)
 
 
+def test_decode_frame_turns_a_recursion_error_into_a_frame_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def deep(text: str) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(terminal.json, "loads", deep)
+    with pytest.raises(FrameError) as caught:
+        decode_frame(raw({"instance": INSTANCE, "out_gen": 1, "offset": 0}))
+    assert isinstance(caught.value.__cause__, RecursionError)
+
+
 # --- output log --------------------------------------------------------------------
 
 
@@ -983,7 +995,8 @@ class Pty:
     events: list[object] = field(default_factory=list)
     reads: list[bytes | Exception] | None = None
     read_calls: list[tuple[int, int]] = field(default_factory=list)
-    popen_error: OSError | None = None
+    popen_error: Exception | None = None
+    winsize_error: Exception | None = None
     kill_error: OSError | None = None
     exit_code: int | None = None
     hang: bool = False
@@ -994,6 +1007,8 @@ class Pty:
 
     def set_winsize(self, fd: int, cols: int, rows: int) -> None:
         self.winsizes.append((fd, cols, rows))
+        if self.winsize_error is not None:
+            raise self.winsize_error
 
     def popen(self, argv: list[str], **kwargs: object) -> FakeProc:
         if self.popen_error is not None:
@@ -1172,6 +1187,199 @@ def test_a_client_that_cannot_start_leaves_no_descriptor(
     assert not fd_open(pty.slave)
 
 
+@pytest.mark.parametrize(
+    "where, error",
+    [
+        ("popen", ValueError("bad argument")),
+        ("popen", subprocess.SubprocessError("Exception occurred in preexec_fn.")),
+        ("popen", PermissionError(1, "Operation not permitted")),
+        ("winsize", ValueError("bad size")),
+        ("winsize", OSError(25, "Inappropriate ioctl for device")),
+    ],
+    ids=[
+        "popen-value",
+        "popen-subprocess",
+        "popen-os",
+        "winsize-value",
+        "winsize-os",
+    ],
+)
+def test_any_failure_before_the_client_runs_leaves_no_descriptor(
+    pty: Pty, loop: asyncio.AbstractEventLoop, where: str, error: Exception
+) -> None:
+    if where == "popen":
+        pty.popen_error = error
+    else:
+        pty.winsize_error = error
+    source = pty.source(loop)
+    with pytest.raises(type(error)) as caught:
+        source.start()
+    assert caught.value is error
+    assert not fd_open(pty.master)
+    assert not fd_open(pty.slave)
+    assert pty.procs == []
+    assert pty.kills == []
+
+
+def fail_add_reader(
+    loop: asyncio.AbstractEventLoop, monkeypatch: pytest.MonkeyPatch
+) -> RuntimeError:
+    error = RuntimeError("add_reader failed")
+
+    def add_reader(fd: int, callback: object, *args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(loop, "add_reader", add_reader)
+    return error
+
+
+def fail_set_blocking(
+    loop: asyncio.AbstractEventLoop, monkeypatch: pytest.MonkeyPatch
+) -> OSError:
+    error = OSError(errno.EBADF, "Bad file descriptor")
+
+    def set_blocking(fd: int, blocking: bool) -> None:
+        raise error
+
+    monkeypatch.setattr(terminal.os, "set_blocking", set_blocking)
+    return error
+
+
+@pytest.mark.parametrize("fail", [fail_add_reader, fail_set_blocking])
+def test_a_failure_after_the_client_runs_stops_and_reaps_it(
+    pty: Pty,
+    loop: asyncio.AbstractEventLoop,
+    monkeypatch: pytest.MonkeyPatch,
+    fail: object,
+) -> None:
+    error = fail(loop, monkeypatch)  # type: ignore[operator]
+    source = pty.source(loop)
+    with pytest.raises(type(error)) as caught:
+        source.start()
+    assert caught.value is error
+    monkeypatch.undo()
+    [proc] = pty.procs
+    assert not fd_open(pty.master)
+    assert not fd_open(pty.slave)
+    assert pty.kills == [(4321, signal.SIGTERM)]
+    assert proc.waits == [CLOSE_WAIT]
+    source.close()  # already closed: nothing more
+    assert pty.kills == [(4321, signal.SIGTERM)]
+    assert proc.waits == [CLOSE_WAIT]
+    os.close(proc.writer)
+    spin(loop)
+    assert pty.events == []
+
+
+def test_a_failure_after_the_client_runs_kills_one_that_does_not_stop(
+    pty: Pty, loop: asyncio.AbstractEventLoop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pty.hang = True
+    fail_add_reader(loop, monkeypatch)
+    source = pty.source(loop)
+    with pytest.raises(RuntimeError):
+        source.start()
+    assert pty.kills == [(4321, signal.SIGTERM), (4321, signal.SIGKILL)]
+    assert pty.procs[0].waits == [CLOSE_WAIT, None]
+    assert not fd_open(pty.master)
+
+
+def test_a_failure_after_the_client_finished_sends_no_signal(
+    pty: Pty, loop: asyncio.AbstractEventLoop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pty.exit_code = 1
+    fail_add_reader(loop, monkeypatch)
+    source = pty.source(loop)
+    with pytest.raises(RuntimeError):
+        source.start()
+    assert pty.kills == []
+    assert not fd_open(pty.master)
+    assert not fd_open(pty.slave)
+
+
+def test_the_end_of_output_stops_a_client_that_still_runs_without_waiting(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    source = pty.source(loop)
+    source.start()
+    proc = pty.procs[0]
+    os.close(proc.writer)
+    spin(loop)
+    assert pty.events == ["exit"]
+    assert pty.kills == [(4321, signal.SIGTERM)]
+    assert proc.waits == []
+    assert source.reap() is False
+    assert pty.kills == [(4321, signal.SIGTERM)]
+    proc.returncode = -15
+    assert source.reap() is True
+    assert proc.waits == []
+
+
+def test_the_end_of_output_of_a_finished_client_sends_no_signal(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    pty.exit_code = 0
+    source = pty.source(loop)
+    source.start()
+    os.close(pty.procs[0].writer)
+    spin(loop)
+    assert pty.events == ["exit"]
+    assert pty.kills == []
+    assert source.reap() is True
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ProcessLookupError(), PermissionError(1, "Operation not permitted")],
+    ids=["gone", "not-permitted"],
+)
+def test_a_failed_signal_at_the_end_of_output_still_exits_once(
+    pty: Pty, loop: asyncio.AbstractEventLoop, error: OSError
+) -> None:
+    pty.kill_error = error
+    source = pty.source(loop)
+    source.start()
+    os.close(pty.procs[0].writer)
+    spin(loop)
+    assert pty.events == ["exit"]
+    assert pty.kills == [(4321, signal.SIGTERM)]
+    spin(loop)
+    assert pty.events == ["exit"]
+
+
+def test_close_after_the_end_of_output_waits_for_the_client(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    source = pty.source(loop)
+    source.start()
+    proc = pty.procs[0]
+    os.close(proc.writer)
+    spin(loop)
+    source.close()
+    assert proc.waits == [CLOSE_WAIT]
+    assert source.reap() is True
+
+
+def test_reap_of_a_source_that_never_started_is_done(
+    pty: Pty, loop: asyncio.AbstractEventLoop
+) -> None:
+    source = pty.source(loop)
+    assert source.reap() is True
+    assert pty.kills == []
+
+
+def test_reap_never_signals_or_waits(pty: Pty, loop: asyncio.AbstractEventLoop) -> None:
+    source = pty.source(loop)
+    source.start()
+    proc = pty.procs[0]
+    assert source.reap() is False
+    assert source.reap() is False
+    assert pty.kills == []
+    assert proc.waits == []
+    assert fd_open(pty.master)
+    source.close()
+
+
 def test_resize_sets_the_size_of_the_pty(
     pty: Pty, loop: asyncio.AbstractEventLoop
 ) -> None:
@@ -1266,6 +1474,8 @@ class FakeSource:
         self.kwargs = kwargs
         self.started = False
         self.closed = False
+        self.done = False
+        self.reaps = 0
         self.sizes: list[tuple[int, int]] = []
         world.sources.append(self)
 
@@ -1277,6 +1487,10 @@ class FakeSource:
 
     def resize(self, cols: int, rows: int) -> None:
         self.sizes.append((cols, rows))
+
+    def reap(self) -> bool:
+        self.reaps += 1
+        return self.done
 
     def close(self) -> None:
         self.world.log.append(("close", self.world.sources.index(self) + 1))
@@ -1297,7 +1511,7 @@ class Panes:
     sources: list[FakeSource] = field(default_factory=list)
     sent: list[list[Send]] = field(default_factory=list)
     log: list[tuple[str, int]] = field(default_factory=list)
-    start_error: OSError | None = None
+    start_error: Exception | None = None
 
     def source(self, argv: list[str], **kwargs: object) -> FakeSource:
         return FakeSource(self, argv, **kwargs)
@@ -1610,3 +1824,87 @@ def test_close_and_stop(panes: Panes, loop: asyncio.AbstractEventLoop) -> None:
     assert pane.session.subscriber_count == 0
     pane.stop()
     assert panes.sources[0].closed
+
+
+def test_an_exited_client_waits_to_be_reaped_on_tick(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    assert pane.unreaped == 0
+    first = panes.sources[0]
+    first.exit()
+    assert pane.unreaped == 1
+    assert first.reaps == 0
+    pane.tick()
+    assert first.reaps == 1
+    assert pane.unreaped == 1
+    first.done = True
+    pane.tick()
+    assert first.reaps == 2
+    assert pane.unreaped == 0
+    pane.tick()
+    assert first.reaps == 2
+    assert not first.closed
+
+
+def test_an_exited_client_that_is_replaced_is_still_reaped(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].exit()
+    panes.clock.mono = 1.0
+    pane.tick()
+    assert len(panes.sources) == 2 and panes.sources[1].started
+    assert pane.unreaped == 1
+    panes.sources[0].done = True
+    pane.tick()
+    assert pane.unreaped == 0
+    assert panes.sources[1].reaps == 0
+
+
+def test_stop_closes_the_clients_left_to_reap(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].exit()
+    panes.clock.mono = 1.0
+    pane.tick()
+    assert pane.unreaped == 1
+    pane.stop()
+    assert panes.sources[0].closed
+    assert panes.sources[1].closed
+    assert pane.unreaped == 0
+
+
+def test_a_client_whose_child_setup_fails_is_tried_again_later(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    panes.start_error = subprocess.SubprocessError("Exception occurred in preexec_fn.")
+    pane = panes.make(loop)
+    session = pane.start()
+    assert session.alive
+    pane.open("a", "p-1", None)
+    panes.clock.mono = 1.0
+    pane.tick()
+    assert len(panes.sources) == 2
+    panes.start_error = None
+    panes.clock.mono = 2.0
+    pane.tick()
+    assert len(panes.sources) == 3 and panes.sources[2].started
+    assert messages(panes.sent[-1], "a")[0]["reason"] == "new_generation"
+
+
+def test_any_other_start_failure_passes_on(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    error = ValueError("bad argument")
+    panes.start_error = error
+    pane = panes.make(loop)
+    with pytest.raises(ValueError) as caught:
+        pane.start()
+    assert caught.value is error
