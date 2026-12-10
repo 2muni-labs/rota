@@ -26,6 +26,10 @@ IDENTITY_FORMAT = (
     "#{pid}\t#{window_id}\t#{pane_id}\t#{pane_pid}"
     "\t#{pane_width}\t#{pane_height}\t#{pane_dead}"
 )
+LIST_FORMAT = (
+    "#{pid}\t#{session_name}\t#{window_id}\t#{window_name}"
+    "\t#{pane_id}\t#{pane_pid}\t#{pane_dead}"
+)
 MAX_SIZE = 1000
 COMMAND_TIMEOUT = 5.0
 WINDOW_ID = re.compile(r"@(0|[1-9][0-9]{0,8})")
@@ -71,6 +75,66 @@ class PaneIdentity:
     @property
     def instance_key(self) -> tuple[int, str, str, int]:
         return (self.server_pid, self.window_id, self.pane_id, self.pane_pid)
+
+
+@dataclass(frozen=True)
+class PaneEntry:
+    """One line of the fixed list-panes -a listing (ADR 0058)."""
+
+    server_pid: int
+    session: str
+    window_id: str
+    window_name: str
+    pane_id: str
+    pane_pid: int | None
+    dead: bool
+
+    @property
+    def instance_key(self) -> tuple[int, str, str, int | None]:
+        return (self.server_pid, self.window_id, self.pane_id, self.pane_pid)
+
+
+def _parse_pane_line(line: str) -> PaneEntry:
+    fields = line.split("\t")
+    if len(fields) != 7:
+        raise TmuxError("tmux list-panes answered an unexpected line")
+    server_pid, session, window_id, window_name, pane_id, pane_pid, dead = fields
+    if dead == "0":
+        pid_ok = _POSITIVE.fullmatch(pane_pid) is not None
+    elif dead == "1":
+        pid_ok = pane_pid == "" or _POSITIVE.fullmatch(pane_pid) is not None
+    else:
+        pid_ok = False
+    if (
+        not pid_ok
+        or _POSITIVE.fullmatch(server_pid) is None
+        or session == ""
+        or not _is_window(window_id)
+        or not _is_pane(pane_id)
+    ):
+        raise TmuxError("tmux list-panes answered an unexpected line")
+    return PaneEntry(
+        server_pid=int(server_pid),
+        session=session,
+        window_id=window_id,
+        window_name=window_name,
+        pane_id=pane_id,
+        pane_pid=int(pane_pid) if pane_pid else None,
+        dead=dead == "1",
+    )
+
+
+def parse_pane_list(stdout: bytes) -> list[PaneEntry]:
+    """Parse the output of list-panes -a -F LIST_FORMAT."""
+    try:
+        text = stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        raise TmuxError("tmux list-panes answered non-UTF-8") from None
+    if text == "":
+        return []
+    if text.endswith("\n"):
+        text = text[:-1]
+    return [_parse_pane_line(line) for line in text.split("\n")]
 
 
 def run_subprocess(argv: Sequence[str], timeout: float) -> Completed:
@@ -120,6 +184,8 @@ def _tail_allowed(tail: tuple[str, ...]) -> bool:
             return _is_window(window) and _is_size(cols) and _is_size(rows)
         case ("attach-session", "-E", "-f", "ignore-size", "-t", window):
             return _is_window(window)
+        case ("list-panes", "-a", "-F", fmt):
+            return fmt == LIST_FORMAT
     return False
 
 
@@ -222,6 +288,19 @@ class Tmux:
                 raise CommandRefused("window size out of range")
         self._run_ok("resize-window", "-t", window_id, "-x", str(cols), "-y", str(rows))
 
+    def list_panes(self) -> list[PaneEntry]:
+        """Every pane on the dedicated socket; empty while no tmux server runs."""
+        done = self._run("list-panes", "-a", "-F", LIST_FORMAT)
+        if done.returncode == 0:
+            return parse_pane_list(done.stdout)
+        err = done.stderr
+        if err.startswith(b"no server running on ") or (
+            err.startswith(b"error connecting to ")
+            and b"(No such file or directory)" in err
+        ):
+            return []
+        raise TmuxError(f"tmux list-panes exited {done.returncode}")
+
     def attach_argv(self, window_id: str) -> list[str]:
         return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", window_id)
 
@@ -230,17 +309,20 @@ __all__ = [
     "COMMAND_TIMEOUT",
     "GLOBAL_OPTIONS",
     "IDENTITY_FORMAT",
+    "LIST_FORMAT",
     "MAX_SIZE",
     "PANE_ID",
     "SETUP_KEY_TABLES",
     "WINDOW_ID",
     "CommandRefused",
     "Completed",
+    "PaneEntry",
     "PaneIdentity",
     "Runner",
     "Tmux",
     "TmuxError",
     "TmuxSetupError",
     "check_argv",
+    "parse_pane_list",
     "run_subprocess",
 ]

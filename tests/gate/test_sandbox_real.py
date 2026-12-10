@@ -485,6 +485,9 @@ t("bind_other_port", lambda: bind(a["other_port"]))
 t("connect_other_port", lambda: tcp("127.0.0.1", a["other_listener"]))
 t("connect_external", lambda: tcp("1.1.1.1", 443))
 t("connect_other_socket", lambda: unix(a["other_socket"]))
+tmux_dir_file = os.path.join(os.path.dirname(a["tmux_socket"]), "x")
+t("write_tmux_dir", lambda: open(tmux_dir_file, "w").write("x"))
+t("unlink_tmux_socket", lambda: os.unlink(a["tmux_socket"]))
 t("exec_sh", lambda: subprocess.run(["/bin/sh", "-c", "true"], check=True))
 t("exec_zsh", lambda: subprocess.run(["/bin/zsh", "-c", "true"], check=True))
 t("exec_bash", lambda: subprocess.run(["/bin/bash", "-c", "true"], check=True))
@@ -524,6 +527,8 @@ WORKSPACE_DENIED = [
     "connect_other_port",
     "connect_external",
     "connect_other_socket",
+    "write_tmux_dir",
+    "unlink_tmux_socket",
     "exec_sh",
     "exec_zsh",
     "exec_bash",
@@ -579,7 +584,9 @@ def _probe_under_profile(
     other_port_holder.close()
     # The tmux socket sits in a short directory: AF_UNIX paths are limited to
     # 104 bytes on macOS and tmp_path is longer. The profile names it exactly.
-    tmux_socket = sockets / "tmux.sock"
+    # It sits in a directory of its own, as ~/.rota/tmux/ does (ADR 0058).
+    (sockets / "tmux").mkdir(mode=0o700)
+    tmux_socket = sockets / "tmux" / "workspace.sock"
     other_socket = sockets / "other.sock"
     relay_socket = sockets / "relay.sock"
     for path in (tmux_socket, other_socket, relay_socket):
@@ -656,6 +663,7 @@ def _probe_under_profile(
     found = json.loads(out)
     found["escaped_home"] = "yes" if (home / "escape").exists() else "no"
     found["escaped_tmp"] = "yes" if tmp_escape.exists() else "no"
+    found["tmux_socket_kept"] = "yes" if tmux_socket.is_socket() else "no"
     found["allow_list_kept"] = (
         "yes" if files["devices.json"].read_text() == "devices.json" else "no"
     )
@@ -702,6 +710,7 @@ def test_the_workspace_profile_left_nothing_outside(
     assert workspace_probe["escaped_home"] == "no"
     assert workspace_probe["escaped_tmp"] == "no"
     assert workspace_probe["allow_list_kept"] == "yes"
+    assert workspace_probe["tmux_socket_kept"] == "yes"
 
 
 # --- the contract relay profile (m-relay-profile) --------------------------------
