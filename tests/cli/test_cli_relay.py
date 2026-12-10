@@ -277,6 +277,11 @@ class Child:
     stdout_text = '{"ok": true}\n'
     exit_code = 0
     state_db: Path | None = None
+    # Signals that reach the supervisor while it waits for the child.
+    deliver: tuple[int, ...] = ()
+    # Signals that reach the supervisor while Popen is still starting the child.
+    deliver_at_start: tuple[int, ...] = ()
+    handlers_at_start: list[object] = []
 
     def __init__(self, argv: list[str], **kwargs: object) -> None:
         self.argv = list(argv)
@@ -285,6 +290,14 @@ class Child:
         self.sidecars: tuple[bool, bool] | None = None
         self.returncode: int | None = None
         Child.instances.append(self)
+        Child.handlers_at_start = [
+            signal.getsignal(signal.SIGTERM),
+            signal.getsignal(signal.SIGINT),
+        ]
+        for number in Child.deliver_at_start:
+            handler = signal.getsignal(number)
+            assert callable(handler), number
+            handler(number, None)
 
     def send_signal(self, number: int) -> None:
         self.signals.append(number)
@@ -295,8 +308,8 @@ class Child:
                 Path(f"{Child.state_db}-wal").exists(),
                 Path(f"{Child.state_db}-shm").exists(),
             )
-        # The supervisor forwards these two signals while it waits.
-        for number in (signal.SIGTERM, signal.SIGINT):
+        # The supervisor forwards SIGTERM and SIGINT while it waits.
+        for number in Child.deliver:
             handler = signal.getsignal(number)
             assert callable(handler), number
             handler(number, None)
@@ -312,6 +325,9 @@ def child(env: Env, monkeypatch: pytest.MonkeyPatch) -> type[Child]:
     Child.stdout_text = '{"ok": true}\n'
     Child.exit_code = 0
     Child.state_db = config.state_db_path(env.rota_home)
+    Child.deliver = ()
+    Child.deliver_at_start = ()
+    Child.handlers_at_start = []
     calls: list[dict[str, object]] = []
 
     def relay_sandbox(**kwargs: object) -> sandbox.RelaySandbox:
@@ -371,10 +387,95 @@ def test_relay_serve_runs_the_relay_as_a_sandboxed_child(
     }
     # The holder was open while the child ran: both sidecars existed.
     assert proc.sidecars == (True, True)
-    assert proc.signals == [signal.SIGTERM, signal.SIGINT]
+    assert proc.signals == []
     after = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
     assert after == before
     assert not relay.relay_dir(env.rota_home).exists()  # nothing ran outside
+
+
+# --- the supervisor's signals (m-relay-service) -----------------------------------
+# launchd starts the agent again only after an unsuccessful exit (measured on
+# macOS 15.8.3: 143 after launchctl kill TERM is started again, 0 is not).
+
+
+@pytest.mark.parametrize(
+    ("deliver", "code"),
+    [
+        ((signal.SIGTERM,), 143),
+        ((signal.SIGINT,), 130),
+        ((signal.SIGTERM, signal.SIGINT), 143),
+        ((signal.SIGINT, signal.SIGTERM), 130),
+    ],
+    ids=["term", "int", "term-then-int", "int-then-term"],
+)
+def test_relay_serve_ends_with_128_plus_the_first_signal(
+    rota: Call, child: type[Child], deliver: tuple[int, ...], code: int
+) -> None:
+    child.deliver = deliver
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert rota("relay", "serve", unchecked=True) == (code, {"ok": True})
+    [proc] = child.instances
+    assert proc.signals == list(deliver)
+    after = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert after == before
+
+
+def test_a_signal_outranks_the_childs_own_exit_code(
+    rota: Call, child: type[Child]
+) -> None:
+    refusal = {"ok": False, "error": "refused", "message": "거부"}
+    child.stdout_text = json.dumps(refusal, ensure_ascii=False) + "\n"
+    child.exit_code = 64
+    child.deliver = (signal.SIGTERM,)
+    assert rota("relay", "serve", unchecked=True) == (143, refusal)
+
+
+def test_a_signal_with_an_unreadable_child_keeps_the_signal_code(
+    rota: Call, child: type[Child]
+) -> None:
+    child.stdout_text = ""
+    child.exit_code = -15
+    child.deliver = (signal.SIGTERM,)
+    code, data = rota("relay", "serve", unchecked=True)
+    assert code == 143
+    assert (data["ok"], data["error"]) == (False, "internal")
+    assert "중계기의 결과를 읽지 못했습니다" in str(data["message"])
+    assert "exit -15" in str(data["message"])
+
+
+def test_the_handlers_are_in_place_before_the_child_starts(
+    rota: Call, child: type[Child]
+) -> None:
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert rota("relay", "serve", unchecked=True) == (0, {"ok": True})
+    term, interrupt = child.handlers_at_start
+    assert callable(term) and term is not before[0]
+    assert callable(interrupt) and interrupt is not before[1]
+
+
+@pytest.mark.parametrize(
+    "deliver",
+    [(signal.SIGTERM,), (signal.SIGINT, signal.SIGTERM)],
+    ids=["term", "int-then-term"],
+)
+def test_a_signal_while_the_child_starts_still_reaches_it(
+    rota: Call, child: type[Child], deliver: tuple[int, ...]
+) -> None:
+    child.deliver_at_start = deliver
+    code, data = rota("relay", "serve", unchecked=True)
+    assert (code, data) == (128 + deliver[0], {"ok": True})
+    [proc] = child.instances
+    # Sent once the child exists, in the order the supervisor received them.
+    assert proc.signals == list(deliver)
+
+
+def test_a_signal_before_and_while_waiting_is_sent_in_order(
+    rota: Call, child: type[Child]
+) -> None:
+    child.deliver_at_start = (signal.SIGTERM,)
+    child.deliver = (signal.SIGINT,)
+    assert rota("relay", "serve", unchecked=True) == (143, {"ok": True})
+    assert child.instances[0].signals == [signal.SIGTERM, signal.SIGINT]
 
 
 def test_relay_serve_leaves_out_missing_agents(
@@ -450,9 +551,12 @@ def test_relay_serve_reports_a_child_that_cannot_start(
         raise OSError(2, "No such file or directory")
 
     monkeypatch.setattr(subprocess, "Popen", popen)
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
     code, data = rota("relay", "serve", unchecked=True)
     assert_error((code, data), 70, "internal")
     assert "중계기를 실행하지 못했습니다" in str(data["message"])
+    after = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert after == before
 
 
 def test_relay_serve_needs_the_hub_too(

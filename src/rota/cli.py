@@ -957,7 +957,9 @@ def _relay_start() -> tuple[int, dict[str, object]]:
 
     The supervisor keeps a read-only holder on the state database open while the
     sandboxed child runs, so the -wal and -shm files exist and the child needs only
-    to read them (technical design 4.15).
+    to read them (technical design 4.15). SIGTERM and SIGINT are passed on to the
+    child, and the supervisor then ends with 128 + the first one: launchd starts the
+    agent again only after an unsuccessful exit.
     """
     rota_home, hub = _environment("relay", require_hub=True)
     assert hub is not None
@@ -995,30 +997,40 @@ def _relay_start() -> tuple[int, dict[str, object]]:
         holder = relay.open_readonly(state_db)
     except relay.RelayError as exc:
         return 64, {"ok": False, "error": "refused", "message": str(exc)}
-    try:
-        try:
-            proc = subprocess.Popen(
-                wrapped,
-                env={**os.environ, **sandbox.RELAY_GIT_ENV},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                text=True,
-            )
-        except OSError as exc:
-            return 70, {
-                "ok": False,
-                "error": "internal",
-                "message": f"중계기를 실행하지 못했습니다: {exc.strerror}",
-            }
+    received: list[int] = []
+    early: list[int] = []  # received while there was no child to send them to
+    proc: subprocess.Popen[str] | None = None
 
-        def forward(number: int, frame: object) -> None:
+    def forward(number: int, frame: object) -> None:
+        received.append(number)
+        if proc is None:
+            early.append(number)
+        else:
             proc.send_signal(number)
 
+    try:
+        # In place before Popen, so no signal can leave the child orphaned.
         previous = {
             number: signal.signal(number, forward)
             for number in (signal.SIGTERM, signal.SIGINT)
         }
         try:
+            try:
+                proc = subprocess.Popen(
+                    wrapped,
+                    env={**os.environ, **sandbox.RELAY_GIT_ENV},
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            except OSError as exc:
+                return 70, {
+                    "ok": False,
+                    "error": "internal",
+                    "message": f"중계기를 실행하지 못했습니다: {exc.strerror}",
+                }
+            for number in early:
+                proc.send_signal(number)
             out, _ = proc.communicate()
         finally:
             for number, handler in previous.items():
@@ -1033,12 +1045,17 @@ def _relay_start() -> tuple[int, dict[str, object]]:
         except ValueError:
             result = None
     if isinstance(result, dict) and proc.returncode >= 0:
-        return proc.returncode, result
-    return 70, {
-        "ok": False,
-        "error": "internal",
-        "message": f"중계기의 결과를 읽지 못했습니다 (exit {proc.returncode})",
-    }
+        code = proc.returncode
+    else:
+        code = 70
+        result = {
+            "ok": False,
+            "error": "internal",
+            "message": f"중계기의 결과를 읽지 못했습니다 (exit {proc.returncode})",
+        }
+    if received:
+        code = 128 + received[0]
+    return code, result
 
 
 def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, object]]:

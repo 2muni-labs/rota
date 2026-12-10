@@ -162,6 +162,7 @@ def test_the_output_is_the_report_and_the_exit_code_follows_the_outcome(
         resumed=("sample",),
         stale=("other",),
         stuck=("third",),
+        relay_restart="not_loaded",
         workspace_restart="restarted",
     )
     result = rota("upgrade", unchecked=code != 0)
@@ -181,6 +182,7 @@ def test_the_output_is_the_report_and_the_exit_code_follows_the_outcome(
             "resumed": ["sample"],
             "stale": ["other"],
             "stuck": ["third"],
+            "relay_restart": "not_loaded",
             "workspace_restart": "restarted",
         },
     )
@@ -450,6 +452,7 @@ def test_resume_only_outputs_its_report(
             "resumed": ["sample"],
             "stale": ["other"],
             "stuck": ["third"],
+            "relay_restart": None,
             "workspace_restart": None,
         },
     )
