@@ -274,6 +274,11 @@ def _terminal(session: str, record: Path) -> TmuxTerminal:
     return TmuxTerminal(session, record)
 
 
+def _socket_terminal(session: str, record: Path, socket: Path | None) -> TmuxTerminal:
+    """An adapter on the given socket, None for the default (ADR 0058)."""
+    raise NotImplementedError
+
+
 def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 

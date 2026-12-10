@@ -3217,6 +3217,7 @@ class FakeTerminal:
         self.next_id = 1
         self.fail_open = False
         self.pane_status = MainPaneStatus.ALIVE
+        self.socket: Path | None = None
 
     def _pane(self) -> str:
         pane = f"%{self.next_id}"
@@ -3227,8 +3228,16 @@ class FakeTerminal:
         self.calls.append(("has_session",))
         return self.exists
 
-    def open_session(self, *, cwd: Path, env: dict[str, str], command: object) -> str:
-        self.calls.append(("open", cwd, dict(env), list(command)))  # type: ignore[call-overload]
+    def open_session(
+        self,
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        command: object,
+        window_name: str | None = None,
+    ) -> str:
+        call = ("open", cwd, dict(env), list(command))  # type: ignore[call-overload]
+        self.calls.append(call if window_name is None else (*call, window_name))
         if self.fail_open:
             raise TerminalError("duplicate session")
         return self._pane()
@@ -3260,7 +3269,8 @@ class FakeTerminal:
         return frozenset()
 
     def attach_argv(self, environ: object) -> list[str]:
-        return ["tmux", "attach-session", "-t", f"={self.session}"]
+        socket = [] if self.socket is None else ["-S", str(self.socket)]
+        return ["tmux", *socket, "attach-session", "-t", f"={self.session}"]
 
 
 class Terminals(list[FakeTerminal]):
@@ -3270,6 +3280,11 @@ class Terminals(list[FakeTerminal]):
         super().__init__()
         self.options: dict[str, bool] = {"exists": False, "fail_open": False}
         self.pane_status = MainPaneStatus.ALIVE
+        # The socket rota open should use (None: the default socket). A
+        # terminal made by _socket_terminal on another socket has the session
+        # only when its socket is in other_sockets.
+        self.open_socket: Path | None = None
+        self.other_sockets: set[Path | None] = set()
 
 
 @pytest.fixture
@@ -3283,7 +3298,15 @@ def terminals(monkeypatch: pytest.MonkeyPatch) -> Terminals:
         made.append(terminal)
         return terminal
 
+    def socket_factory(session: str, record: Path, socket: Path | None) -> FakeTerminal:
+        terminal = factory(session, record)
+        terminal.socket = socket
+        if socket != made.open_socket:
+            terminal.exists = socket in made.other_sockets
+        return terminal
+
     monkeypatch.setattr(cli_module, "_terminal", factory)
+    monkeypatch.setattr(cli_module, "_socket_terminal", socket_factory)
     monkeypatch.setattr(cli_module, "_interactive", lambda: False)
     return made
 

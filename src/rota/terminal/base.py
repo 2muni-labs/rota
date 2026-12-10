@@ -41,10 +41,21 @@ class PaneRecord:
     session: str
     main_pane: str
     created: tuple[str, ...] = ()
+    socket: str | None = None
 
 
 def record_path(target_root: Path) -> Path:
     return target_root / "terminal.json"
+
+
+def workspace_socket(rota_home: Path) -> Path:
+    """The dedicated tmux socket of workspace mode (ADR 0058)."""
+    raise NotImplementedError
+
+
+def ensure_socket_dir(rota_home: Path) -> Path:
+    """Create the socket directory with mode 0700 and return the socket path."""
+    raise NotImplementedError
 
 
 def _valid_pane(pane: object) -> bool:

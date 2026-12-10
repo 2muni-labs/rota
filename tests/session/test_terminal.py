@@ -21,6 +21,14 @@ from rota.terminal import (
 SESSION = "rota-rota"
 
 
+def command_index(argv: Sequence[str]) -> int:
+    """The index of the tmux command, after the -f and -S options."""
+    index = 1
+    while argv[index] in ("-f", "-S"):
+        index += 2
+    return index
+
+
 class FakeTmux:
     """Record tmux argv and answer new panes with increasing %<n> ids."""
 
@@ -33,7 +41,7 @@ class FakeTmux:
     def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
         argv = list(argv)
         self.calls.append(argv)
-        command = argv[1]
+        command = argv[command_index(argv)]
         if command in self.fail:
             code, err = self.fail[command]
             return subprocess.CompletedProcess(argv, code, "", err)

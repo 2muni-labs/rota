@@ -21,6 +21,7 @@ from rota.terminal.base import (
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 NOTICE_SUBMIT_DELAY_SEC: Final = 1.0
+WORKSPACE_TMUX_CONF: Final = Path(__file__).with_name("workspace.tmux.conf")
 
 
 def run_tmux(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -37,11 +38,27 @@ class TmuxTerminal:
         *,
         runner: Runner = run_tmux,
         tmux: str = "tmux",
+        socket: Path | None = None,
+        config_file: Path | None = None,
     ) -> None:
         self.session = session
         self.record = record
         self.runner = runner
         self.tmux = tmux
+        self.socket = socket
+        self.config_file = config_file
+
+    @classmethod
+    def from_record(
+        cls,
+        session: str,
+        record: Path,
+        *,
+        runner: Runner = run_tmux,
+        tmux: str = "tmux",
+    ) -> TmuxTerminal:
+        """An adapter on the socket the terminal record names (ADR 0058)."""
+        raise NotImplementedError
 
     def _run(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         try:
@@ -92,7 +109,12 @@ class TmuxTerminal:
         return SessionProbe.UNAVAILABLE
 
     def open_session(
-        self, *, cwd: Path, env: Mapping[str, str], command: Sequence[str]
+        self,
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        command: Sequence[str],
+        window_name: str | None = None,
     ) -> str:
         if not command:
             raise TerminalError("Session command must not be empty")
