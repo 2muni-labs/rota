@@ -1,0 +1,445 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/2muni-labs/rota/schemas/relay/message.v1.json",
+  "title": "rota relay message",
+  "description": "One line of the contract relay socket (ADR 0057, technical design 4.15). data inside follows the schemas/cli contract of its kind; doctor_checks is defined here. Version 1.",
+  "$defs": {
+    "doctor_checks": {
+      "type": "object",
+      "required": [
+        "checks",
+        "last_at",
+        "stale"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "target",
+              "item",
+              "level",
+              "at",
+              "detail"
+            ],
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "item": {
+                "type": "string"
+              },
+              "level": {
+                "enum": [
+                  "ok",
+                  "warn",
+                  "fail"
+                ]
+              },
+              "at": {
+                "type": "string"
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "last_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "ok": {
+          "const": true
+        },
+        "schema_version": {
+          "const": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "event_rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "id"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 2
+          },
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "protocol",
+        "relay_gen",
+        "contracts"
+      ],
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol": {
+          "const": 1
+        },
+        "relay_gen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contracts": {
+          "type": "object",
+          "required": [
+            "status",
+            "show",
+            "events",
+            "doctor_checks",
+            "roadmap",
+            "versions"
+          ],
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "show": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "events": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "doctor_checks": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "roadmap": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "versions": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "kinds"
+      ],
+      "properties": {
+        "type": {
+          "const": "subscribe"
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "status",
+              "show",
+              "events",
+              "doctor_checks",
+              "roadmap",
+              "versions"
+            ]
+          }
+        },
+        "resume": {
+          "type": "object",
+          "required": [
+            "relay_gen",
+            "seq"
+          ],
+          "properties": {
+            "relay_gen": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "ping"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "pong"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "code"
+      ],
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "code": {
+          "enum": [
+            "bad_request",
+            "protocol_mismatch",
+            "line_too_long"
+          ]
+        },
+        "protocol": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq"
+      ],
+      "properties": {
+        "type": {
+          "const": "resumed"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq"
+      ],
+      "properties": {
+        "type": {
+          "const": "snapshot_end"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "kind",
+        "data",
+        "source_at"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "update",
+            "snapshot"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "status",
+            "show",
+            "doctor_checks",
+            "roadmap",
+            "versions"
+          ]
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "ok",
+                "schema_version"
+              ],
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "schema_version": {
+                  "type": "integer"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "show",
+                  "roadmap"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "key"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "key"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "doctor_checks"
+              },
+              "data": {
+                "type": "object"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/doctor_checks"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "seq",
+        "kind",
+        "data",
+        "cursor",
+        "source_at"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "update",
+            "snapshot"
+          ]
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "const": "events"
+        },
+        "data": {
+          "$ref": "#/$defs/event_rows"
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}
