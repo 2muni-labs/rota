@@ -68,7 +68,7 @@ def run_doctor(
     disk_fail_gb: int = DEFAULT_DISK_FAIL_GB,
     run: service.Runner = service.run_command,
     free_bytes: Callable[[Path], int] = _free_bytes,
-    terminal: service.TerminalFactory = TmuxTerminal,
+    terminal: service.TerminalFactory = TmuxTerminal.from_record,
     collect: Callable[..., GcReport] = gc.collect,
     kill: Callable[..., KillReport] = lifecycle.kill_task,
     check_current: Callable[

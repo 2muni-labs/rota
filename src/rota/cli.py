@@ -56,11 +56,14 @@ from rota import (
 )
 from rota.models import Task, TaskState
 from rota.terminal import (
+    WORKSPACE_TMUX_CONF,
     MainPaneStatus,
     TerminalError,
     TmuxTerminal,
+    ensure_socket_dir,
     load_record,
     record_path,
+    workspace_socket,
 )
 
 _REFRESH_COMMANDS = {
@@ -271,7 +274,17 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _terminal(session: str, record: Path) -> TmuxTerminal:
-    return TmuxTerminal(session, record)
+    return TmuxTerminal.from_record(session, record)
+
+
+def _socket_terminal(session: str, record: Path, socket: Path | None) -> TmuxTerminal:
+    """An adapter on the given socket, None for the default (ADR 0058)."""
+    return TmuxTerminal(
+        session,
+        record,
+        socket=socket,
+        config_file=WORKSPACE_TMUX_CONF if socket is not None else None,
+    )
 
 
 def _interactive() -> bool:
@@ -1266,7 +1279,27 @@ def _execute(
                 ),
             }
         session = f"rota-{target.name}"
-        terminal = _terminal(session, record_path(paths.root))
+        record = record_path(paths.root)
+        workspace_mode = settings.workspace is not None
+        socket = ensure_socket_dir(rota_home) if workspace_mode else None
+        # The same session on the other socket would start a second main agent.
+        other: TmuxTerminal | None = None
+        if workspace_mode:
+            other = _socket_terminal(session, record, None)
+        elif workspace_socket(rota_home).exists():
+            other = _socket_terminal(session, record, workspace_socket(rota_home))
+        if other is not None and other.has_session():
+            return 64, {
+                "ok": False,
+                "error": "socket_conflict",
+                "session": session,
+                "socket": "default" if workspace_mode else "workspace",
+                "message": (
+                    "다른 tmux 소켓에 같은 세션이 있어 열지 않았습니다. "
+                    "그 세션을 끝낸 뒤 다시 실행하세요."
+                ),
+            }
+        terminal = _socket_terminal(session, record, socket)
         opened = not terminal.has_session()
         respawned = args.resume and not opened
         db_path = config.state_db_path(rota_home)
@@ -1329,23 +1362,25 @@ def _execute(
                             }
                     launcher.write_session_settings(hub, paths.root)
                     if opened:
+                        window = {"window_name": "main"} if workspace_mode else {}
                         main_pane = terminal.open_session(
-                            cwd=plan.cwd, env=plan.env, command=plan.argv
+                            cwd=plan.cwd, env=plan.env, command=plan.argv, **window
                         )
                     else:
                         terminal.respawn_main(
                             cwd=plan.cwd, env=plan.env, command=plan.argv
                         )
         if opened:
-            watch_pane = terminal.terminal_split(
-                ["rota", "watch", "--panels"], target=main_pane, percent=40
-            )
-            terminal.terminal_split(
-                ["tail", "-F", str(paths.logs / "subagents.log")],
-                target=watch_pane,
-                vertical=True,
-                percent=30,
-            )
+            if not workspace_mode:
+                watch_pane = terminal.terminal_split(
+                    ["rota", "watch", "--panels"], target=main_pane, percent=40
+                )
+                terminal.terminal_split(
+                    ["tail", "-F", str(paths.logs / "subagents.log")],
+                    target=watch_pane,
+                    vertical=True,
+                    percent=30,
+                )
             try:
                 _start_selfcheck(rota_home, hub)
             except OSError, config.ConfigError:
@@ -1371,7 +1406,12 @@ def _execute(
             sys.stdout.flush()
             argv = terminal.attach_argv(os.environ)
             try:
-                os.execvp(argv[0], argv)
+                if workspace_mode:
+                    # An inherited TMUX makes tmux refuse the nested attach.
+                    environ = {k: v for k, v in os.environ.items() if k != "TMUX"}
+                    os.execvpe(argv[0], argv, environ)
+                else:
+                    os.execvp(argv[0], argv)
             except OSError as exc:
                 print(" ".join(f"세션 연결 실패: {exc}".splitlines()), file=sys.stderr)
                 return 70, {}

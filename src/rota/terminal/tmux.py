@@ -21,6 +21,7 @@ from rota.terminal.base import (
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 NOTICE_SUBMIT_DELAY_SEC: Final = 1.0
+WORKSPACE_TMUX_CONF: Final = Path(__file__).with_name("workspace.tmux.conf")
 
 
 def run_tmux(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
@@ -37,15 +38,51 @@ class TmuxTerminal:
         *,
         runner: Runner = run_tmux,
         tmux: str = "tmux",
+        socket: Path | None = None,
+        config_file: Path | None = None,
     ) -> None:
         self.session = session
         self.record = record
         self.runner = runner
         self.tmux = tmux
+        self.socket = socket
+        self.config_file = config_file
+
+    @classmethod
+    def from_record(
+        cls,
+        session: str,
+        record: Path,
+        *,
+        runner: Runner = run_tmux,
+        tmux: str = "tmux",
+    ) -> TmuxTerminal:
+        """An adapter on the socket the terminal record names (ADR 0058)."""
+        try:
+            loaded = load_record(record)
+        except TerminalError:
+            loaded = None
+        socket = None
+        if loaded is not None and loaded.session == session and loaded.socket:
+            socket = Path(loaded.socket)
+        return cls(session, record, runner=runner, tmux=tmux, socket=socket)
+
+    @property
+    def _socket_name(self) -> str | None:
+        """The socket as the terminal record stores it."""
+        return None if self.socket is None else str(self.socket)
+
+    def _argv(self, args: Sequence[str]) -> list[str]:
+        argv = [self.tmux]
+        if self.config_file is not None:
+            argv.extend(["-f", str(self.config_file)])
+        if self.socket is not None:
+            argv.extend(["-S", str(self.socket)])
+        return [*argv, *args]
 
     def _run(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         try:
-            result = self.runner([self.tmux, *args])
+            result = self.runner(self._argv(args))
         except (OSError, subprocess.SubprocessError) as exc:
             raise TerminalError(f"tmux call failed: {exc}") from exc
         if result.returncode != 0:
@@ -63,6 +100,8 @@ class TmuxTerminal:
         record = load_record(self.record)
         if record is None or record.session != self.session:
             raise TerminalError("No terminal record for this session")
+        if record.socket != self._socket_name:
+            raise TerminalError("Terminal record is for another tmux socket")
         return record
 
     def _require_created(self, record: PaneRecord, pane: str) -> None:
@@ -71,18 +110,15 @@ class TmuxTerminal:
 
     def has_session(self) -> bool:
         try:
-            return (
-                self.runner(
-                    [self.tmux, "has-session", "-t", f"={self.session}"]
-                ).returncode
-                == 0
-            )
+            argv = self._argv(["has-session", "-t", f"={self.session}"])
+            return self.runner(argv).returncode == 0
         except OSError, subprocess.SubprocessError:
             return False
 
     def probe_session(self) -> SessionProbe:
         try:
-            result = self.runner([self.tmux, "has-session", "-t", f"={self.session}"])
+            argv = self._argv(["has-session", "-t", f"={self.session}"])
+            result = self.runner(argv)
         except OSError, subprocess.SubprocessError:
             return SessionProbe.UNAVAILABLE
         if result.returncode == 0:
@@ -92,17 +128,26 @@ class TmuxTerminal:
         return SessionProbe.UNAVAILABLE
 
     def open_session(
-        self, *, cwd: Path, env: Mapping[str, str], command: Sequence[str]
+        self,
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        command: Sequence[str],
+        window_name: str | None = None,
     ) -> str:
         if not command:
             raise TerminalError("Session command must not be empty")
-        args = ["new-session", "-d", "-s", self.session, "-c", str(cwd)]
+        args = ["new-session", "-d", "-s", self.session]
+        if window_name is not None:
+            args.extend(["-n", window_name])
+        args.extend(["-c", str(cwd)])
         for key, value in env.items():
             args.extend(["-e", f"{key}={value}"])
         args.extend(["-P", "-F", "#{pane_id}", *command])
         with _record_lock(self.record):
             pane = self._new_pane(args)
-            save_record(self.record, PaneRecord(self.session, pane))
+            record = PaneRecord(self.session, pane, socket=self._socket_name)
+            save_record(self.record, record)
         return pane
 
     def respawn_main(
@@ -120,8 +165,10 @@ class TmuxTerminal:
         return record.main_pane
 
     def attach_argv(self, env: Mapping[str, str]) -> list[str]:
-        action = "switch-client" if "TMUX" in env else "attach-session"
-        return [self.tmux, action, "-t", f"={self.session}"]
+        # switch-client cannot cross to the server of another socket.
+        switch = self.socket is None and "TMUX" in env
+        action = "switch-client" if switch else "attach-session"
+        return self._argv([action, "-t", f"={self.session}"])
 
     def terminal_split(
         self,
