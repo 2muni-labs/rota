@@ -1,6 +1,7 @@
-# The real sandbox-exec tests on macOS (ADR 0037). Not a required check: a macOS
-# runner may go unassigned. Main's local checks run the same two files outside the
-# sandbox before every harness push (CLAUDE.md, Sandboxed checks in the hub).
+# The real sandbox-exec tests and the workspace end-to-end test on macOS
+# (ADR 0037). Not a required check: a macOS runner may go unassigned. Main's local
+# checks run the same three files outside the sandbox before every harness push
+# (CLAUDE.md, Sandboxed checks in the hub).
 # This file is a safety path.
 name: ci-macos
 
@@ -22,17 +23,24 @@ jobs:
     timeout-minutes: 30
     env:
       UV_PYTHON: "3.14"
+      # A uv-managed Python, as rota is installed: the runner's Homebrew Python
+      # links libraries outside its prefix that the workspace and relay
+      # profiles do not read (#963).
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - run: uv sync --frozen
+      # tests/workspace/test_ws_e2e.py runs real tmux; the runner has none.
+      - run: brew install tmux
       # A skip here means sandbox-exec did not start: fail on any skip.
       # shell: bash adds -o pipefail, so a pytest failure is not hidden by tee.
       - shell: bash
         run: |
           .venv/bin/python -m pytest -rs -n0 \
             tests/gate/test_sandbox_real.py tests/integration/test_sandbox_gate.py \
+            tests/workspace/test_ws_e2e.py \
             | tee pytest.log
           ! grep -q '^SKIPPED' pytest.log
