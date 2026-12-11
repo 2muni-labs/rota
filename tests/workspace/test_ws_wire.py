@@ -361,6 +361,27 @@ def test_without_a_host_nothing_opens(tmp_path: Path) -> None:
     assert client.errors() == ["terminal_unavailable"]
 
 
+@pytest.mark.usefixtures("seeds_accepted")
+def test_a_host_without_an_audit_log_keeps_input_closed(tmp_path: Path) -> None:
+    host = Host()
+    app = WorkspaceApp(
+        Workspace.load(tmp_path / STATE_FILE, now=lambda: 0.0),
+        roadmap_view("rota"),
+        FakePanes([entry()]),
+        FakeLock(),
+        host=host,
+    )
+    wire = Wire(app, host, app._panes, FakeLock(), tmp_path / "none")  # type: ignore[arg-type]
+    client = join(wire, 1)
+    ready(wire, client)
+    [status] = [m for m in client.of("term_status") if "input" in m][-1:]
+    assert status["input"] == {"open": False, "reason": "input_locked"}
+    say(wire, client, take())
+    say(wire, client, key_input(1))
+    assert client.of("input_result")[-1]["code"] == "input_locked"
+    assert host.writes == []
+
+
 def test_the_session_limit_refuses_one_more_instance(
     wire: Wire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
