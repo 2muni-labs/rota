@@ -1007,6 +1007,8 @@ def _relay_start() -> tuple[int, dict[str, object]]:
             inner += ["--claude", str(box.claude)]
         if box.tmux is not None:
             inner += ["--tmux", str(box.tmux)]
+        if box.clt is not None:
+            inner += ["--git", f"{box.clt}/usr/bin/git"]
         exe = sandbox.executable()
         wrapped = sandbox.wrap_relay(inner, box, executable=exe)
     except sandbox.SandboxError as exc:
@@ -1080,7 +1082,9 @@ def _relay_start() -> tuple[int, dict[str, object]]:
     return code, result
 
 
-def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, object]]:
+def _relay_run(
+    claude: Path | None, tmux: Path | None, git: Path | None = None
+) -> tuple[int, dict[str, object]]:
     """rota relay run: the relay itself, inside its profile; never reads the config.
 
     Serves the contract relay until SIGTERM or SIGINT (ADR 0057, 4.15).
@@ -1095,6 +1099,8 @@ def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, o
         conn = relay.open_readonly(config.state_db_path(rota_home))
     except relay.RelayError as exc:
         return 64, {"ok": False, "error": "refused", "message": str(exc)}
+    # Without --git the modules keep their own default (/usr/bin/git).
+    git_kwargs: dict[str, str] = {} if git is None else {"git": str(git)}
 
     def read_roadmap(conn: sqlite3.Connection, name: str) -> dict[str, object]:
         target = targets[name]
@@ -1103,6 +1109,7 @@ def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, o
             target=name,
             repo=target.path,
             default_branch=target.default_branch,
+            **git_kwargs,
         )
 
     def read_versions() -> dict[str, object]:
@@ -1112,6 +1119,7 @@ def _relay_run(claude: Path | None, tmux: Path | None) -> tuple[int, dict[str, o
             claude_path=claude,
             tmux_path=tmux,
             rota_version=importlib.metadata.version("rota"),
+            **git_kwargs,
         )
 
     async def serve() -> None:
@@ -1183,7 +1191,7 @@ def _execute(
         return _workspace_serve(rota_home)
     if args.command == "relay":
         if args.relay_command == "run":
-            return _relay_run(args.claude, args.tmux)
+            return _relay_run(args.claude, args.tmux, args.git)
         return _relay_start()
     if args.command == "fulltest":
         return _fulltest(args)

@@ -74,7 +74,7 @@ def rota_latest(
 ) -> str | None:
     """Return the highest v<x.y.z> tag of the hub clone without the v, or None."""
     try:
-        result = run([GIT, "-C", str(hub), "tag", "--list", "v*"], VERSION_TIMEOUT_SEC)
+        result = run([git, "-C", str(hub), "tag", "--list", "v*"], VERSION_TIMEOUT_SEC)
     except OSError, subprocess.TimeoutExpired:
         return None
     if result.returncode != 0:
@@ -201,6 +201,9 @@ def build_report(
         }
     return {
         "agents": agents,
-        "rota": {"installed": rota_version, "latest": rota_latest(hub, run=run)},
+        "rota": {
+            "installed": rota_version,
+            "latest": rota_latest(hub, run=run, git=git),
+        },
         "tools": tools,
     }

@@ -505,9 +505,8 @@ def relay_profile(box: RelaySandbox) -> str:
         '  (literal (param "PYTHON_REAL"))',
         '  (literal (string-append (param "PYTHON_BASE")'
         ' "/Resources/Python.app/Contents/MacOS/Python"))',
-        '  (literal "/usr/bin/git")',
         '  (literal "/usr/bin/sw_vers"))',
-        '(allow file-read* (literal "/usr/bin/git") (literal "/usr/bin/sw_vers"))',
+        '(allow file-read* (literal "/usr/bin/sw_vers"))',
     ]
     if "CLT" in names:
         lines += [
