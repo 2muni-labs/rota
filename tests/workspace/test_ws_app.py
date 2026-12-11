@@ -471,6 +471,29 @@ def test_a_dead_pane_that_reports_its_pid_keeps_the_same_instance(
     assert world.app.terminals()["rota"][0]["instance"] == MAIN["instance"]
 
 
+def test_a_pane_gone_from_the_listing_is_forgotten(world: World) -> None:
+    log = entry(window="@5", name="log", pane="%5", pid=4242)
+    world.panes.entries = [entry(), log]
+    world.app.refresh_terminals()
+    world.panes.entries = [log]
+    world.app.refresh_terminals()
+    assert world.app._alive == {(85455, "@5", "%5"): "i-85455-5-5-4242"}
+    world.panes.entries = []
+    world.app.refresh_terminals()
+    assert world.app._alive == {}
+
+
+def test_a_failed_listing_forgets_no_pane(world: World) -> None:
+    world.app.refresh_terminals()
+    world.panes.error = True
+    world.app.refresh_terminals()
+    assert world.app._alive == {(85455, "@0", "%0"): MAIN["instance"]}
+    world.panes.error = False
+    world.panes.entries = [entry(pid=None, dead=True)]
+    world.app.refresh_terminals()
+    assert world.app.terminals() == {"rota": [{**MAIN, "dead": True}]}
+
+
 def test_a_respawned_pane_is_a_new_instance(world: World) -> None:
     world.app.refresh_terminals()
     world.panes.entries = [entry(pid=99999)]

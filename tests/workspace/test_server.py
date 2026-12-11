@@ -2111,6 +2111,59 @@ def test_main_reports_a_background_failure(
     assert capsys.readouterr().err == "rota workspace: relay gone\n"
 
 
+@pytest.mark.parametrize(
+    "leaves",
+    [[KeyboardInterrupt()], [KeyboardInterrupt(), KeyboardInterrupt()]],
+)
+@pytest.mark.usefixtures("fake_build")
+def test_main_returns_0_when_every_background_leaf_is_an_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    leaves: list[BaseException],
+) -> None:
+    module = main_module()
+
+    async def serve(
+        cfg: ServerConfig, *, app: object = None, background: tuple = ()
+    ) -> None:
+        raise BaseExceptionGroup("serve", [BaseExceptionGroup("inner", leaves)])
+
+    monkeypatch.setattr(server, "serve", serve)
+    assert module.main(ARGS) == 0  # type: ignore[attr-defined]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    ("leaves", "code"),
+    [
+        ([KeyboardInterrupt(), RuntimeError("relay gone")], 70),
+        ([RuntimeError("relay gone"), KeyboardInterrupt()], 70),
+        ([KeyboardInterrupt(), ServerConfigError("relay gone")], 64),
+        (
+            [ServerConfigError("relay gone"), KeyboardInterrupt(), OSError("x")],
+            70,
+        ),
+    ],
+)
+@pytest.mark.usefixtures("fake_build")
+def test_main_reports_the_failure_beside_an_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    leaves: list[BaseException],
+    code: int,
+) -> None:
+    module = main_module()
+
+    async def serve(
+        cfg: ServerConfig, *, app: object = None, background: tuple = ()
+    ) -> None:
+        raise BaseExceptionGroup("serve", [BaseExceptionGroup("inner", leaves)])
+
+    monkeypatch.setattr(server, "serve", serve)
+    assert module.main(ARGS) == code  # type: ignore[attr-defined]
+    assert capsys.readouterr().err == "rota workspace: relay gone\n"
+
+
 @pytest.mark.usefixtures("fake_build")
 def test_main_returns_0_on_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     module = main_module()

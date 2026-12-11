@@ -534,6 +534,10 @@ class WorkspaceApp:
                 }
             )
         self._listed = panes
+        present = {(pane.server_pid, pane.window_id, pane.pane_id) for pane in entries}
+        self._alive = {
+            key: instance for key, instance in self._alive.items() if key in present
+        }
         return listed
 
     def refresh_terminals(self) -> None:
