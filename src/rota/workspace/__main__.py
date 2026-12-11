@@ -70,7 +70,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"rota workspace: {exc}\n")
         return 64
     except BaseExceptionGroup as group:
-        leaves = _leaves(group)
+        every = _leaves(group)
+        leaves = [leaf for leaf in every if not isinstance(leaf, KeyboardInterrupt)]
+        if every and not leaves:
+            return 0
         first = leaves[0] if leaves else group
         sys.stderr.write(f"rota workspace: {first}\n")
         if leaves and all(isinstance(leaf, _CONFIG_ERRORS) for leaf in leaves):
