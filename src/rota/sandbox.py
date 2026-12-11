@@ -181,6 +181,7 @@ def check(*, executable: str, worktree: Path, tmpdir: Path, home: Path) -> None:
 # dedicated tmux socket, reads only Python, the rota package, its certificate,
 # key, allow list and the LocalAPI password, and writes only STATE_DIR, never its
 # own allow list, certificate or key even when they sit inside STATE_DIR.
+# A framework build's bin/python3.14 re-executes the executable inside Python.app.
 WORKSPACE_PROFILE = """\
 (version 1)
 (deny default)
@@ -205,6 +206,7 @@ WORKSPACE_PROFILE = """\
 (allow process-exec
   (literal (param "PYTHON_EXE"))
   (literal (param "PYTHON_REAL"))
+  (literal (string-append (param "PYTHON_BASE") "/Resources/Python.app/Contents/MacOS/Python"))
   (literal (param "TMUX"))
   (literal (param "TMUX_REAL")))
 (allow file-read* (subpath (param "TMUX_PREFIX")))
@@ -226,7 +228,7 @@ WORKSPACE_PROFILE = """\
 (allow network-outbound (remote unix-socket (path-literal (param "TMUX_SOCKET"))))
 (allow network-outbound (remote unix-socket (path-literal (param "RELAY_SOCKET"))))
 (allow system-socket)
-"""
+"""  # noqa: E501
 
 TAILSCALE_DIR = Path("/Library/Tailscale")
 
@@ -354,6 +356,7 @@ def workspace_sandbox(
 
 # The contract relay's profile (security design chapter 5, m-relay-profile,
 # technical design 4.15). Measured on macOS 15.8.3 on 2026-12-10.
+# A framework build's bin/python3.14 re-executes the executable inside Python.app.
 RELAY_GIT_ENV: Final[Mapping[str, str]] = {
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -500,6 +503,8 @@ def relay_profile(box: RelaySandbox) -> str:
         "(allow process-exec",
         '  (literal (param "PYTHON_EXE"))',
         '  (literal (param "PYTHON_REAL"))',
+        '  (literal (string-append (param "PYTHON_BASE")'
+        ' "/Resources/Python.app/Contents/MacOS/Python"))',
         '  (literal "/usr/bin/git")',
         '  (literal "/usr/bin/sw_vers"))',
         '(allow file-read* (literal "/usr/bin/git") (literal "/usr/bin/sw_vers"))',
