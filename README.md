@@ -25,7 +25,7 @@
 
 ```sh
 # 최신 릴리스 태그로 처음 한 번 설치. 이후 갱신은 rota.upgrade가 함(rota service install)
-uv tool install git+https://github.com/2muni-labs/rota@v0.38.0
+uv tool install git+https://github.com/2muni-labs/rota@v0.39.0
 
 # 허브 클론 위치를 셸 설정에 지정
 export ROTA_HUB=<허브 클론의 절대 경로>
