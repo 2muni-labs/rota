@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import cli, config, relay, sandbox, selfcheck, store, versions
+from rota import cli, config, relay, roadmap, sandbox, selfcheck, store, versions
 from rota.models import TaskState
 from test_cli import (  # noqa: F401
     TARGET,
@@ -241,6 +241,54 @@ def test_relay_run_without_agent_paths_looks_nothing_up(
     monkeypatch.setattr(relay, "run", fake_run(Captured()))
     assert rota("relay", "run", unchecked=True) == (0, {"ok": True})
     assert [(c["claude_path"], c["tmux_path"]) for c in calls] == [(None, None)]
+
+
+DEV_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+
+
+def capture_roadmaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def build_report(conn: object, **kwargs: object) -> dict[str, object]:
+        calls.append(kwargs)
+        raise roadmap.RoadmapError("no_ref", "fake")
+
+    monkeypatch.setattr(roadmap, "build_report", build_report)
+    return calls
+
+
+def test_relay_run_passes_the_git_path_on(
+    rota: Call, env: Env, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The relay runs git from the developer directory, not the xcrun shim (#972).
+    assert rota(*add_args(repo))[0] == 0
+    with closing(store.connect(config.state_db_path(env.rota_home))):
+        pass
+    versions_calls = capture_versions(monkeypatch)
+    roadmap_calls = capture_roadmaps(monkeypatch)
+    monkeypatch.setattr(relay, "run", fake_run(Captured()))
+    code, data = rota("relay", "run", "--git", DEV_GIT, unchecked=True)
+    assert (code, data) == (0, {"ok": True})
+    assert [c["git"] for c in versions_calls] == [DEV_GIT]
+    assert roadmap_calls and [c["git"] for c in roadmap_calls] == [DEV_GIT] * len(
+        roadmap_calls
+    )
+
+
+def test_relay_run_without_a_git_path_keeps_the_default(
+    rota: Call, env: Env, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert rota(*add_args(repo))[0] == 0
+    with closing(store.connect(config.state_db_path(env.rota_home))):
+        pass
+    versions_calls = capture_versions(monkeypatch)
+    roadmap_calls = capture_roadmaps(monkeypatch)
+    monkeypatch.setattr(relay, "run", fake_run(Captured()))
+    assert rota("relay", "run", unchecked=True) == (0, {"ok": True})
+    assert len(versions_calls) == 1 and "git" not in versions_calls[0]
+    assert roadmap_calls and all("git" not in c for c in roadmap_calls)
 
 
 # --- rota relay serve: the supervisor outside the sandbox (m-relay-profile) -------
@@ -489,6 +537,39 @@ def test_relay_serve_leaves_out_missing_agents(
     inner = [sys.executable, "-I", "-m", "rota.cli", "relay", "run"]
     assert child.instances[0].argv == sandbox.wrap_relay(
         inner, bare, executable=SANDBOX_EXE
+    )
+
+
+@pytest.mark.parametrize(
+    "developer",
+    [
+        "/Library/Developer/CommandLineTools",
+        "/Applications/Xcode.app/Contents/Developer",
+    ],
+    ids=["clt", "xcode"],
+)
+def test_relay_serve_passes_the_developer_git(
+    rota: Call, child: type[Child], monkeypatch: pytest.MonkeyPatch, developer: str
+) -> None:
+    box = dataclasses.replace(RBOX, clt=Path(developer))
+    monkeypatch.setattr(sandbox, "relay_sandbox", lambda **kwargs: box)
+    assert rota("relay", "serve", unchecked=True)[0] == 0
+    inner = [
+        sys.executable,
+        "-I",
+        "-m",
+        "rota.cli",
+        "relay",
+        "run",
+        "--claude",
+        "/opt/claude/bin/claude",
+        "--tmux",
+        "/opt/local/bin/tmux",
+        "--git",
+        f"{developer}/usr/bin/git",
+    ]
+    assert child.instances[0].argv == sandbox.wrap_relay(
+        inner, box, executable=SANDBOX_EXE
     )
 
 

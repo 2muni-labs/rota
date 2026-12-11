@@ -160,13 +160,13 @@ def parse_roadmap(text: str) -> Roadmap:
 
 
 def read_roadmap(
-    repo: Path, default_branch: str, *, run: Run = subprocess.run
+    repo: Path, default_branch: str, *, run: Run = subprocess.run, git: str = GIT
 ) -> tuple[str, str, str]:
     """Return (ref, commit, text) of the roadmap on origin/<default branch>."""
     ref = f"origin/{default_branch}"
     resolved = run(
         [
-            GIT,
+            git,
             "-C",
             str(repo),
             "rev-parse",
@@ -181,7 +181,7 @@ def read_roadmap(
         raise RoadmapError("no_ref", f"Remote tracking ref is missing: {ref}")
     commit = resolved.stdout.strip()
     result = run(
-        [GIT, "-C", str(repo), "show", f"{commit}:{ROADMAP_PATH}"],
+        [git, "-C", str(repo), "show", f"{commit}:{ROADMAP_PATH}"],
         capture_output=True,
     )
     if result.returncode != 0:
@@ -273,9 +273,10 @@ def build_report(
     repo: Path,
     default_branch: str,
     run: Run = subprocess.run,
+    git: str = GIT,
 ) -> dict[str, object]:
     """Return the rota roadmap report of one target."""
-    ref, commit, text = read_roadmap(repo, default_branch, run=run)
+    ref, commit, text = read_roadmap(repo, default_branch, run=run, git=git)
     roadmap = parse_roadmap(text)
     tasks = store.list_tasks(conn, target=target)
     return {

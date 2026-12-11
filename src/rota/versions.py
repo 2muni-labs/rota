@@ -69,10 +69,12 @@ def installed_version(
     return version if re.fullmatch(latest.VERSION_PATTERN, version) else None
 
 
-def rota_latest(hub: Path, *, run: Run = selfcheck.run_command) -> str | None:
+def rota_latest(
+    hub: Path, *, run: Run = selfcheck.run_command, git: str = GIT
+) -> str | None:
     """Return the highest v<x.y.z> tag of the hub clone without the v, or None."""
     try:
-        result = run([GIT, "-C", str(hub), "tag", "--list", "v*"], VERSION_TIMEOUT_SEC)
+        result = run([git, "-C", str(hub), "tag", "--list", "v*"], VERSION_TIMEOUT_SEC)
     except OSError, subprocess.TimeoutExpired:
         return None
     if result.returncode != 0:
@@ -160,6 +162,7 @@ def build_report(
     tmux_path: Path | None,
     rota_version: str,
     run: Run = selfcheck.run_command,
+    git: str = GIT,
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
     try:
@@ -198,6 +201,9 @@ def build_report(
         }
     return {
         "agents": agents,
-        "rota": {"installed": rota_version, "latest": rota_latest(hub, run=run)},
+        "rota": {
+            "installed": rota_version,
+            "latest": rota_latest(hub, run=run, git=git),
+        },
         "tools": tools,
     }
