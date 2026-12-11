@@ -90,6 +90,11 @@ def test_the_profile_opens_the_network_only_for_its_parameters() -> None:
     ]
 
 
+# A framework build's bin/python3.14 runs this file again (ci-macos, 12-09).
+FRAMEWORK_APP = "/Resources/Python.app/Contents/MacOS/Python"
+FRAMEWORK_EXEC = f'(literal (string-append (param "PYTHON_BASE") "{FRAMEWORK_APP}"))'
+
+
 def test_the_profile_runs_only_python_and_tmux() -> None:
     profile = sandbox.WORKSPACE_PROFILE
     start = profile.index("(allow process-exec")
@@ -97,9 +102,12 @@ def test_the_profile_runs_only_python_and_tmux() -> None:
     assert re.findall(r'\(param "([A-Z_]+)"\)', block) == [
         "PYTHON_EXE",
         "PYTHON_REAL",
+        "PYTHON_BASE",
         "TMUX",
         "TMUX_REAL",
     ]
+    assert re.findall(r'"(/[^"]+)"', block) == [FRAMEWORK_APP]
+    assert f'  (literal (param "PYTHON_REAL"))\n  {FRAMEWORK_EXEC}\n' in block
     assert profile.count("process-exec") == 1
     assert "/bin/sh" not in profile
     assert "with no-sandbox" not in profile

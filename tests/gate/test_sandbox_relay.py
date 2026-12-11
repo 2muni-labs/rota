@@ -134,6 +134,9 @@ def test_the_profile_writes_only_the_relay_directory() -> None:
     assert re.findall(r'"(/[^"]+)"', text) == ["/dev/null"]
 
 
+FRAMEWORK_APP = "/Resources/Python.app/Contents/MacOS/Python"
+
+
 def test_the_profile_runs_only_the_named_programs() -> None:
     profile = sandbox.relay_profile(BOX)
     execs = re.findall(r"\(allow process-exec[^\n]*(?:\n  [^\n]*)*", profile)
@@ -141,13 +144,25 @@ def test_the_profile_runs_only_the_named_programs() -> None:
     assert used(text) == {
         "PYTHON_EXE",
         "PYTHON_REAL",
+        "PYTHON_BASE",
         "CLT",
         "CLAUDE",
         "CLAUDE_REAL",
         "TMUX",
         "TMUX_REAL",
     }
-    assert set(re.findall(r'"(/[^"]+)"', text)) == {"/usr/bin/git", "/usr/bin/sw_vers"}
+    assert set(re.findall(r'"(/[^"]+)"', text)) == {
+        "/usr/bin/git",
+        "/usr/bin/sw_vers",
+        FRAMEWORK_APP,
+    }
+    # A framework build's bin/python3.14 runs Python.app again (ci-macos, 12-09).
+    assert execs[0].startswith(
+        "(allow process-exec\n"
+        '  (literal (param "PYTHON_EXE"))\n'
+        '  (literal (param "PYTHON_REAL"))\n'
+        f'  (literal (string-append (param "PYTHON_BASE") "{FRAMEWORK_APP}"))\n'
+    )
     assert '(string-append (param "CLT") "/usr/bin/git")' in text
     assert "/bin/sh" not in profile
     assert "with no-sandbox" not in profile
