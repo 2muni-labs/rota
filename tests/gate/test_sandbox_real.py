@@ -727,6 +727,10 @@ def t(name, f):
         res[name] = "ok"
     except PermissionError as e:
         res[name] = f"denied:{e.errno}"
+    except subprocess.CalledProcessError as e:
+        # Keep the tool's own message: the sandbox's denial shows only there (#972).
+        err = e.stderr.decode(errors="replace") if e.stderr else ""
+        res[name] = f"CalledProcessError:{e.returncode}:{err.strip()[-600:]}"
     except Exception as e:
         res[name] = type(e).__name__
 
