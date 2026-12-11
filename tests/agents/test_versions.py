@@ -233,6 +233,16 @@ def test_rota_latest_unknown(hub: Path, answer: object) -> None:
     )
 
 
+# The relay runs git from the developer directory, not the xcrun shim (#972).
+DEV_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+
+
+def test_rota_latest_runs_the_given_git(hub: Path) -> None:
+    run = FakeRun({(DEV_GIT, "-C"): done("v0.9.1\nv0.24.0\n")})
+    assert versions.rota_latest(hub, run=run, git=DEV_GIT) == "0.24.0"
+    assert run.calls == [([DEV_GIT, "-C", str(hub), "tag", "--list", "v*"], 10)]
+
+
 def test_rota_latest_reads_a_real_clone(tmp_path: Path) -> None:
     repo = tmp_path / "clone"
     repo.mkdir()
@@ -513,6 +523,26 @@ def test_build_report_writes_nothing(rota_home: Path, hub: Path) -> None:
     build(rota_home, hub, FakeRun(standard_answers(hub)))
     after = {p: p.read_bytes() for p in rota_home.rglob("*") if p.is_file()}
     assert after == before
+
+
+def test_build_report_runs_the_given_git_for_the_latest_tag(
+    rota_home: Path, hub: Path
+) -> None:
+    answers = standard_answers(hub)
+    answers[(DEV_GIT, "-C")] = answers.pop((versions.GIT, "-C"))
+    run = FakeRun(answers)
+    result = versions.build_report(
+        rota_home=rota_home,
+        hub=hub,
+        claude_path=CLAUDE,
+        tmux_path=TMUX,
+        rota_version="0.24.0",
+        run=run,
+        git=DEV_GIT,
+    )
+    assert result["rota"] == {"installed": "0.24.0", "latest": "0.24.0"}
+    assert [argv[0] for argv, _ in run.calls if "tag" in argv] == [DEV_GIT]
+    assert all(argv[0] != versions.GIT for argv, _ in run.calls)
 
 
 def test_pins_without_a_codex_table_build(rota_home: Path, hub: Path) -> None:

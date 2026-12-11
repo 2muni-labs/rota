@@ -234,6 +234,7 @@ def _parser() -> argparse.ArgumentParser:
     relay_run = relay_commands.add_parser("run")
     relay_run.add_argument("--claude", type=Path)
     relay_run.add_argument("--tmux", type=Path)
+    relay_run.add_argument("--git", type=Path)
     sandbox_run.add_argument("argv", nargs=argparse.REMAINDER)
     track = commands.add_parser("track").add_subparsers(
         dest="track_command", required=True

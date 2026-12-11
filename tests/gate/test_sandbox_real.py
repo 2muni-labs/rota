@@ -747,7 +747,7 @@ def db():
         c.close()
 
 def git(*args):
-    subprocess.run(["/usr/bin/git", *args], check=True, capture_output=True)
+    subprocess.run([a["git"], *args], check=True, capture_output=True)
 
 def relay_dir():
     os.mkdir(a["relay"], 0o700)
@@ -805,6 +805,8 @@ t("read_repo_worktree", lambda: read(a["repo_file"]))
 t("write_home", lambda: open(a["outside"], "w").write("x"))
 t("connect_external", tcp)
 t("exec_sh", lambda: subprocess.run(["/bin/sh", "-c", "true"], check=True))
+t("exec_git_shim", lambda: subprocess.run(["/usr/bin/git", "--version"],
+                                          check=True, capture_output=True))
 print(json.dumps(res))
 """
 
@@ -842,6 +844,8 @@ RELAY_DENIED = [
     "write_home",
     "connect_external",
     "exec_sh",
+    # The relay runs the developer directory's git, never the xcrun shim (#972).
+    "exec_git_shim",
 ]
 
 GIT_FIXTURE_ENV = {
@@ -956,6 +960,7 @@ def _relay_probe(root: Path, short: Path) -> dict[str, str]:
         "pins": str(hub / "config" / "pins.toml"),
         "repo": str(repo),
         "hub": str(hub),
+        "git": str(Path(clt).resolve() / "usr" / "bin" / "git"),
         "task": str(runtime / "tasks" / "a.md"),
         "result": str(runtime / "results" / "a.json"),
         "review": str(runtime / "reviews" / "a.json"),

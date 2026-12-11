@@ -151,6 +151,7 @@ def test_the_profile_runs_only_the_named_programs() -> None:
         "TMUX",
         "TMUX_REAL",
     }
+    # "/usr/bin/git" here is only the suffix of the developer directory's git.
     assert set(re.findall(r'"(/[^"]+)"', text)) == {
         "/usr/bin/git",
         "/usr/bin/sw_vers",
@@ -164,6 +165,9 @@ def test_the_profile_runs_only_the_named_programs() -> None:
         f'  (literal (string-append (param "PYTHON_BASE") "{FRAMEWORK_APP}"))\n'
     )
     assert '(string-append (param "CLT") "/usr/bin/git")' in text
+    # git runs from the developer directory, never through the xcrun shim
+    # /usr/bin/git, which runs xcodebuild when full Xcode is selected (#972).
+    assert '(literal "/usr/bin/git")' not in profile
     assert "/bin/sh" not in profile
     assert "with no-sandbox" not in profile
 

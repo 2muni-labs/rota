@@ -307,6 +307,45 @@ def test_read_roadmap_runs_git_by_absolute_path_without_fetch(repo: Path) -> Non
     assert all("fetch" not in argv for argv in calls)
 
 
+# The relay runs git from the developer directory, not the xcrun shim (#972).
+DEV_GIT = "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+
+
+def shim_run(calls: list[list[str]]):  # type: ignore[no-untyped-def]
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(argv)
+        return subprocess.run([roadmap.GIT, *argv[1:]], **kwargs)  # type: ignore[call-overload]
+
+    return run
+
+
+def test_read_roadmap_runs_the_given_git(repo: Path) -> None:
+    calls: list[list[str]] = []
+    ref, commit, text = roadmap.read_roadmap(
+        repo, "main", run=shim_run(calls), git=DEV_GIT
+    )
+    assert (ref, text) == ("origin/main", GOOD)
+    assert [argv[0] for argv in calls] == [DEV_GIT, DEV_GIT]
+
+
+def test_build_report_passes_the_given_git_on(repo: Path, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    conn = store.connect(tmp_path / "state.db")
+    try:
+        report = roadmap.build_report(
+            conn,
+            target="sample",
+            repo=repo,
+            default_branch="main",
+            run=shim_run(calls),
+            git=DEV_GIT,
+        )
+    finally:
+        conn.close()
+    assert report["ref"] == "origin/main"
+    assert [argv[0] for argv in calls] == [DEV_GIT, DEV_GIT]
+
+
 # chains
 
 

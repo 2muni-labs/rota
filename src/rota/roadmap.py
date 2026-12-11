@@ -160,7 +160,7 @@ def parse_roadmap(text: str) -> Roadmap:
 
 
 def read_roadmap(
-    repo: Path, default_branch: str, *, run: Run = subprocess.run
+    repo: Path, default_branch: str, *, run: Run = subprocess.run, git: str = GIT
 ) -> tuple[str, str, str]:
     """Return (ref, commit, text) of the roadmap on origin/<default branch>."""
     ref = f"origin/{default_branch}"
@@ -273,6 +273,7 @@ def build_report(
     repo: Path,
     default_branch: str,
     run: Run = subprocess.run,
+    git: str = GIT,
 ) -> dict[str, object]:
     """Return the rota roadmap report of one target."""
     ref, commit, text = read_roadmap(repo, default_branch, run=run)
