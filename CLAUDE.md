@@ -34,6 +34,11 @@ what is specific to the hub.
   its log and fix it, after the merge if need be. When a task pull request changes
   `src/rota/sandbox.py` or `src/rota/gate.py`, also run step 4 of the sandboxed
   checks below on its worktree and report the result.
+- `tests/workspace/test_ws_e2e.py`, the workspace end-to-end test with real tmux
+  and a real relay (m-ws-e2e), also skips on Linux and inside a sandbox. Until
+  `ci-macos.yml` lists it, only step 4 below runs it. When a task pull request
+  changes `src/rota/workspace/` or `src/rota/relay.py`, also run step 4 on its
+  worktree and report the result.
 - The bot has no `workflows` permission, so every workflow change is a pull request
   the user opened. The Merge policy of `config/main.md` covers it: the user merges
   it personally and its `Merge by` is `user` (ADR 0039).
@@ -70,16 +75,20 @@ The sandboxed checks in `config/main.md` take this form in the hub:
    `.venv/bin/python -m ruff format --check .`. Each must print `ok` true.
 3. Read the pytest log at `log_path`. Every `SKIPPED` line must name
    `tests/gate/test_sandbox_real.py` or `tests/integration/test_sandbox_gate.py`
-   with the reason `already inside a sandbox, where sandbox-exec cannot start`. Any
-   other skip is a failure.
-4. Then run exactly those two files outside the sandbox in the same worktree,
+   with the reason `already inside a sandbox, where sandbox-exec cannot start`, or
+   `tests/workspace/test_ws_e2e.py` with the reason `already inside a sandbox,
+   where tmux and the relay cannot open sockets`. Any other skip is a failure.
+4. Then run exactly those three files outside the sandbox in the same worktree,
    `.venv/bin/python -m pytest -rs tests/gate/test_sandbox_real.py
-   tests/integration/test_sandbox_gate.py`, and confirm 0 skipped. They start the
-   real `sandbox-exec`, which cannot start inside a sandbox.
+   tests/integration/test_sandbox_gate.py tests/workspace/test_ws_e2e.py`, and
+   confirm 0 skipped. The first two start the real `sandbox-exec`, which cannot
+   start inside a sandbox; the third starts tmux, the relay socket and a loopback
+   listener, which the gate profile denies (measured 2026-12-11).
 
-Report both counts. Only those two files run outside, because only they need to. The
-remaining risk: they run the branch's `sandbox.py`, `gate.py` and what those import
-outside the sandbox, before that code merges.
+Report both counts. Only those three files run outside, because only they need to.
+The remaining risk: they run the branch's `sandbox.py`, `gate.py`, `relay.py`, the
+workspace package and what those import outside the sandbox, before that code
+merges.
 
 ## Hub GitHub tracking
 
