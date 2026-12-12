@@ -15,6 +15,7 @@ from rota.service import (
     agent_path,
     agent_plist,
     install,
+    restart_agent,
     restart_relay,
     restart_workspace,
     restore,
@@ -714,6 +715,83 @@ def test_restart_relay_never_uses_kickstart(fake: FakeRun) -> None:
         fake.codes["kill"] = code
         restart_relay(uid=UID, run=fake)
     assert all(argv[1] == "kill" for argv in fake.calls)
+
+
+# restart_agent (m-relay-restart-dedupe)
+
+AGENT_KILL = ["/bin/launchctl", "kill", "TERM", f"gui/{UID}/rota.relay"]
+
+
+class KwRun:
+    """Record argv and keyword arguments; answer with code or raise it."""
+
+    def __init__(self, code: int | Exception = 0) -> None:
+        self.code = code
+        self.calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def __call__(
+        self, argv: Sequence[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(argv), kwargs))
+        if isinstance(self.code, Exception):
+            raise self.code
+        return subprocess.CompletedProcess(argv, self.code, "", "private stderr")
+
+
+@pytest.mark.parametrize(
+    ("code", "result"),
+    [
+        (0, "restarted"),
+        (113, "not_loaded"),
+        (3, "failed"),
+        (1, "failed"),
+        (OSError("private"), "failed"),
+        (subprocess.TimeoutExpired(["launchctl"], 30), "failed"),
+        (subprocess.CalledProcessError(1, ["launchctl"]), "failed"),
+    ],
+)
+def test_restart_agent_reads_the_measured_exit_codes(
+    code: int | Exception, result: str
+) -> None:
+    run = KwRun(code)
+    assert restart_agent(AGENT_KILL, run=run) == result
+    assert run.calls == [(AGENT_KILL, {})]
+
+
+def test_restart_agent_passes_a_timeout_only_when_given() -> None:
+    run = KwRun()
+    assert restart_agent(AGENT_KILL, run=run, timeout=30) == "restarted"
+    assert restart_agent(AGENT_KILL, run=run) == "restarted"
+    assert run.calls == [(AGENT_KILL, {"timeout": 30}), (AGENT_KILL, {})]
+
+
+def test_restart_agent_never_raises_another_error_type() -> None:
+    run = KwRun(ValueError("not a process error"))
+    with pytest.raises(ValueError):
+        restart_agent(AGENT_KILL, run=run)
+
+
+@pytest.mark.parametrize(
+    ("restart", "argv"),
+    [
+        (restart_workspace, service.workspace_kill_argv(UID)),
+        (restart_relay, service.relay_kill_argv(UID)),
+    ],
+)
+def test_the_named_restarts_delegate_to_restart_agent(
+    monkeypatch: pytest.MonkeyPatch, restart, argv: list[str]
+) -> None:
+    seen: list[tuple[list[str], object, object]] = []
+
+    def spy(argv: Sequence[str], *, run: object = None, timeout: object = None) -> str:
+        seen.append((list(argv), run, timeout))
+        return "not_loaded"
+
+    monkeypatch.setattr(service, "restart_agent", spy)
+    run = KwRun()
+    assert restart(uid=UID, run=run) == "not_loaded"
+    assert seen == [(argv, run, None)]
+    assert run.calls == []
 
 
 # uninstall

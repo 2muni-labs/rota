@@ -232,13 +232,27 @@ def workspace_restart_status(returncode: int) -> str:
     return "failed"
 
 
-def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
-    """Stop the workspace server so that launchd starts it again (KeepAlive)."""
+def restart_agent(
+    argv: Sequence[str],
+    *,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_command,
+    timeout: float | None = None,
+) -> str:
+    """Stop a launchd agent with TERM so that KeepAlive starts it again."""
     try:
-        result = run(workspace_kill_argv(uid))
+        if timeout is None:
+            result = run(argv)
+        else:
+            result = run(argv, timeout=timeout)
     except OSError, subprocess.SubprocessError:
         return "failed"
+    # launchctl kill answers the same way for every label.
     return workspace_restart_status(result.returncode)
+
+
+def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
+    """Stop the workspace server so that launchd starts it again (KeepAlive)."""
+    return restart_agent(workspace_kill_argv(uid), run=run)
 
 
 def relay_kill_argv(uid: int) -> list[str]:
@@ -248,12 +262,7 @@ def relay_kill_argv(uid: int) -> list[str]:
 
 def restart_relay(*, uid: int, run: Runner = run_command) -> str:
     """Stop the contract relay so that launchd starts it again (KeepAlive)."""
-    try:
-        result = run(relay_kill_argv(uid))
-    except OSError, subprocess.SubprocessError:
-        return "failed"
-    # launchctl kill answers the same way for every label.
-    return workspace_restart_status(result.returncode)
+    return restart_agent(relay_kill_argv(uid), run=run)
 
 
 def uninstall(*, home: Path, uid: int, run: Runner = run_command) -> ServiceReport:
