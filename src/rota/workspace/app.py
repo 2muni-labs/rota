@@ -543,12 +543,32 @@ class WorkspaceApp:
         }
         return listed
 
+    def _sweep_groups(self, entries: list[tmux.PaneEntry]) -> None:
+        """Kill grouped sessions no open instance uses or whose pane left rota-*."""
+        groups = list(
+            dict.fromkeys(
+                pane.session
+                for pane in entries
+                if tmux.GROUP_NAME.fullmatch(pane.session) is not None
+            )
+        )
+        if not groups:
+            return
+        kept = {opened.terminal.group for opened in self._open.values()}
+        in_rota = {
+            pane.pane_id for pane in entries if pane.session.startswith(_SESSION_PREFIX)
+        }
+        for name in groups:
+            if name not in kept or "%" + name[len("ws-p") :] not in in_rota:
+                self._panes.kill_group(name)
+
     def refresh_terminals(self) -> None:
         try:
             entries = self._panes.list_panes()
         except tmux.TmuxError:
             return
         listed = self._list(entries)
+        self._sweep_groups(entries)
         previous = self._terminals
         self._terminals = listed
         changed = [
