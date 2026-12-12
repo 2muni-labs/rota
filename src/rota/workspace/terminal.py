@@ -647,12 +647,18 @@ class PaneTerminal:
         self._window_id = ""
         self._key: tuple[int, str, str, int] | None = None
         self._last_attach = 0.0
+        self._group: str | None = None
 
     @property
     def session(self) -> Session:
         if self._session is None:
             raise RuntimeError("PaneTerminal.start() has not run")
         return self._session
+
+    @property
+    def group(self) -> str | None:
+        """The instance's grouped session, once start() made it (ADR 0059)."""
+        return self._group
 
     @property
     def unreaped(self) -> int:
@@ -675,8 +681,11 @@ class PaneTerminal:
                 self._source = None
                 self._unreaped.append(holder[0])
 
+        group = self._group
+        if group is None:
+            raise RuntimeError("the grouped session is not open")
         source = self._factory(
-            self._tmux.attach_argv(self._window_id),
+            self._tmux.attach_argv(group),
             cols=session.cols,
             rows=session.rows,
             on_data=on_data,
@@ -691,6 +700,7 @@ class PaneTerminal:
         self._tmux.set_window_manual(identity.window_id)
         self._window_id = identity.window_id
         self._key = identity.instance_key
+        self._group = self._tmux.open_group(self._pane_id, identity.window_id)
         session = Session(
             instance_id(identity),
             cols=identity.width,
@@ -730,6 +740,13 @@ class PaneTerminal:
         if not (session.wants_generation() or due):
             return
         self._last_attach = self._monotonic()
+        group = self._group
+        if group is None:
+            return
+        try:
+            self._tmux.select_group_window(group, self._window_id)
+        except TmuxError:
+            return
         old = self._source
         self._source = None
         if old is not None:
@@ -795,6 +812,10 @@ class PaneTerminal:
         self._unreaped = []
         for source in unreaped:
             source.close()
+        group = self._group
+        self._group = None
+        if group is not None:
+            self._tmux.kill_group(group)
 
 
 __all__ = [

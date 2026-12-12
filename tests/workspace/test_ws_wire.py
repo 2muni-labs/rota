@@ -110,6 +110,10 @@ class Pane:
         assert self._session is not None
         return self._session
 
+    @property
+    def group(self) -> str:
+        return "ws-p" + self.pane_id[1:]
+
     def _emit(self, sends: list[Send]) -> None:
         if sends:
             self.send(sends)
@@ -770,6 +774,69 @@ def test_a_lock_change_tells_every_subscriber(wire: Wire) -> None:
     first.sent.clear()
     wire.app.check_lock()
     assert first.sent == []
+
+
+# --- grouped sessions (m-ws-group, ADR 0059) ------------------------------------------
+
+
+def group_rows(name: str, *panes: str) -> list[object]:
+    # A grouped session lists every window of its group under its own name.
+    return [entry(session=name, pane=pane) for pane in panes]
+
+
+def test_a_leftover_group_without_an_open_instance_is_killed(wire: Wire) -> None:
+    wire.panes.entries += group_rows("ws-p0", "%0", "%1")
+    wire.app.refresh_terminals()
+    assert wire.panes.kills == ["ws-p0"]
+    listed = wire.app.terminals()["rota"]
+    assert [t["instance"] for t in listed] == [MAIN, LOG]
+
+
+def test_the_group_of_an_open_instance_is_kept(wire: Wire) -> None:
+    say(wire, join(wire, 1), open_())
+    wire.panes.entries += group_rows("ws-p0", "%0", "%1")
+    wire.app.refresh_terminals()
+    assert wire.panes.kills == []
+
+
+def test_a_group_whose_pane_left_every_rota_session_is_killed(wire: Wire) -> None:
+    say(wire, join(wire, 1), open_())
+    # The rota-rota session is gone; only the grouped session keeps %0 alive.
+    wire.panes.entries = [
+        entry(window="@1", name="log", pane="%1", pid=85470),
+        *group_rows("ws-p0", "%0", "%1"),
+    ]
+    wire.app.refresh_terminals()
+    assert wire.panes.kills == ["ws-p0"]
+
+
+def test_only_grouped_session_names_are_swept(wire: Wire) -> None:
+    wire.panes.entries += [
+        entry(session="other", pane="%5"),
+        entry(session="ws-p01", pane="%6"),
+        entry(session="ws-x1", pane="%7"),
+        entry(session="rota-elsewhere", pane="%8"),
+    ]
+    wire.app.refresh_terminals()
+    assert wire.panes.kills == []
+
+
+def test_several_groups_are_each_killed_once(wire: Wire) -> None:
+    say(wire, join(wire, 1), open_())
+    wire.panes.entries += [
+        *group_rows("ws-p0", "%0", "%1"),
+        *group_rows("ws-p1", "%0", "%1"),
+        *group_rows("ws-p9", "%0", "%1"),
+    ]
+    wire.app.refresh_terminals()
+    assert sorted(wire.panes.kills) == ["ws-p1", "ws-p9"]
+
+
+def test_a_failed_listing_kills_nothing(wire: Wire) -> None:
+    wire.panes.entries += group_rows("ws-p0", "%0")
+    wire.panes.error = True
+    wire.app.refresh_terminals()
+    assert wire.panes.kills == []
 
 
 # --- the tmux host and build ----------------------------------------------------------

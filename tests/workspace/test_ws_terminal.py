@@ -1491,6 +1491,9 @@ class FakeTmux:
     current: PaneIdentity | Exception = field(default_factory=identity)
     calls: list[tuple[object, ...]] = field(default_factory=list)
     resize_error: Exception | None = None
+    group_error: Exception | None = None
+    select_error: Exception | None = None
+    log: list[tuple[str, int]] | None = None
 
     def identify(self, pane_id: str) -> PaneIdentity:
         self.calls.append(("identify", pane_id))
@@ -1506,8 +1509,25 @@ class FakeTmux:
         if self.resize_error is not None:
             raise self.resize_error
 
-    def attach_argv(self, window_id: str) -> list[str]:
-        return ["/opt/local/bin/tmux", "attach", window_id]
+    def open_group(self, pane_id: str, window_id: str) -> str:
+        self.calls.append(("open_group", pane_id, window_id))
+        if self.group_error is not None:
+            raise self.group_error
+        return "ws-p" + pane_id[1:]
+
+    def select_group_window(self, name: str, window_id: str) -> None:
+        self.calls.append(("select", name, window_id))
+        if self.log is not None:
+            self.log.append(("select", 0))
+        if self.select_error is not None:
+            raise self.select_error
+
+    def kill_group(self, name: str) -> bool:
+        self.calls.append(("kill_group", name))
+        return True
+
+    def attach_argv(self, name: str) -> list[str]:
+        return ["/opt/local/bin/tmux", "attach", name]
 
 
 class FakeSource:
@@ -1604,9 +1624,15 @@ def test_start_identifies_the_pane_and_attaches_one_client(
         40,
         True,
     )
-    assert panes.tmux.calls == [("identify", "%7"), ("manual", "@3")]
+    # m-ws-group: the client attaches to the instance's grouped session.
+    assert panes.tmux.calls == [
+        ("identify", "%7"),
+        ("manual", "@3"),
+        ("open_group", "%7", "@3"),
+    ]
+    assert pane.group == "ws-p7"
     [source] = panes.sources
-    assert source.argv == ["/opt/local/bin/tmux", "attach", "@3"]
+    assert source.argv == ["/opt/local/bin/tmux", "attach", "ws-p7"]
     assert (source.kwargs["cols"], source.kwargs["rows"]) == (120, 40)
     assert source.kwargs["loop"] is loop
     assert source.started
@@ -1629,6 +1655,78 @@ def test_start_passes_on_a_tmux_failure(
     with pytest.raises(TmuxError):
         panes.make(loop).start()
     assert panes.sources == []
+
+
+def test_start_passes_on_a_failed_group_and_attaches_nothing(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    panes.tmux.group_error = TmuxError("tmux new-session exited 1")
+    pane = panes.make(loop)
+    with pytest.raises(TmuxError):
+        pane.start()
+    assert panes.sources == []
+    assert pane.group is None
+    pane.stop()
+    assert ("kill_group", "ws-p7") not in panes.tmux.calls
+
+
+def test_a_new_pane_terminal_has_no_group(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    assert panes.make(loop).group is None
+
+
+def test_stop_kills_the_group_once(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.stop()
+    assert panes.sources[0].closed
+    assert panes.tmux.calls.count(("kill_group", "ws-p7")) == 1
+    pane.stop()
+    assert panes.tmux.calls.count(("kill_group", "ws-p7")) == 1
+
+
+def test_a_new_client_selects_the_window_in_the_group_first(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].data(b"x" * (terminal.RETAIN + 1))
+    pane.open("late", "p-2", None)
+    panes.tmux.log = panes.log
+    panes.clock.mono = 1.0
+    panes.log.clear()
+    pane.tick()
+    assert panes.log == [("select", 0), ("close", 1), ("send", 2), ("start", 2)]
+    assert panes.tmux.calls[-1] == ("select", "ws-p7", "@3")
+    assert panes.sources[1].argv == ["/opt/local/bin/tmux", "attach", "ws-p7"]
+
+
+def test_a_failed_window_select_keeps_the_old_client_and_tries_later(
+    panes: Panes, loop: asyncio.AbstractEventLoop
+) -> None:
+    pane = panes.make(loop)
+    pane.start()
+    pane.open("a", "p-1", None)
+    panes.sources[0].data(b"x" * (terminal.RETAIN + 1))
+    pane.open("late", "p-2", None)
+    panes.tmux.select_error = TmuxError("tmux select-window exited 1")
+    panes.clock.mono = 1.0
+    sent_before = len(panes.sent)
+    pane.tick()
+    assert len(panes.sources) == 1
+    assert not panes.sources[0].closed
+    assert len(panes.sent) == sent_before
+    selects = [c for c in panes.tmux.calls if c[0] == "select"]
+    assert len(selects) == 1
+    panes.tmux.select_error = None
+    panes.clock.mono = 2.0
+    pane.tick()
+    assert len(panes.sources) == 2 and panes.sources[1].started
+    assert panes.sources[0].closed
 
 
 def test_output_reaches_the_subscribers(

@@ -34,6 +34,7 @@ MAX_SIZE = 1000
 COMMAND_TIMEOUT = 5.0
 WINDOW_ID = re.compile(r"@(0|[1-9][0-9]{0,8})")
 PANE_ID = re.compile(r"%(0|[1-9][0-9]{0,8})")
+GROUP_NAME = re.compile(r"ws-p(0|[1-9][0-9]{0,8})")
 _SIZE = re.compile(r"[1-9][0-9]{0,3}")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
 
@@ -166,6 +167,10 @@ def _is_pane(value: str) -> bool:
     return PANE_ID.fullmatch(value) is not None
 
 
+def _is_group_target(value: str) -> bool:
+    return value.startswith("=") and GROUP_NAME.fullmatch(value[1:]) is not None
+
+
 def _tail_allowed(tail: tuple[str, ...]) -> bool:
     match tail:
         case ("unbind-key", "-a") | ("list-keys",):
@@ -182,11 +187,25 @@ def _tail_allowed(tail: tuple[str, ...]) -> bool:
             return _is_window(window)
         case ("resize-window", "-t", window, "-x", cols, "-y", rows):
             return _is_window(window) and _is_size(cols) and _is_size(rows)
-        case ("attach-session", "-E", "-f", "ignore-size", "-t", window):
-            return _is_window(window)
+        case ("new-session", "-d", "-t", pane, "-s", name):
+            return _is_pane(pane) and name == "ws-p" + pane[1:]
+        case ("select-window", "-t", target):
+            group, sep, window = target.partition(":")
+            return sep == ":" and _is_group_target(group) and _is_window(window)
+        case ("attach-session", "-E", "-f", "ignore-size", "-t", target):
+            return _is_group_target(target)
+        case ("kill-session", "-t", target):
+            return _is_group_target(target)
         case ("list-panes", "-a", "-F", fmt):
             return fmt == LIST_FORMAT
     return False
+
+
+def group_name(pane_id: str) -> str:
+    """ws-p<N> for pane %N; CommandRefused for a bad pane id (ADR 0059)."""
+    if type(pane_id) is not str or not _is_pane(pane_id):
+        raise CommandRefused("not a tmux pane id")
+    return "ws-p" + pane_id[1:]
 
 
 def check_argv(argv: Sequence[str], *, tmux: str, socket: str) -> None:
@@ -301,12 +320,37 @@ class Tmux:
             return []
         raise TmuxError(f"tmux list-panes exited {done.returncode}")
 
-    def attach_argv(self, window_id: str) -> list[str]:
-        return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", window_id)
+    def open_group(self, pane_id: str, window_id: str) -> str:
+        """Create the instance's grouped session showing the window (ADR 0059)."""
+        name = group_name(pane_id)
+        new = self._argv("new-session", "-d", "-t", pane_id, "-s", name)
+        select = self._argv("select-window", "-t", f"={name}:{window_id}")
+        self.kill_group(name)
+        for argv in (new, select):
+            done = self.runner(argv, COMMAND_TIMEOUT)
+            if done.returncode != 0:
+                self.kill_group(name)
+                raise TmuxError(f"tmux {argv[3]} exited {done.returncode}")
+        return name
+
+    def select_group_window(self, name: str, window_id: str) -> None:
+        self._run_ok("select-window", "-t", f"={name}:{window_id}")
+
+    def kill_group(self, name: str) -> bool:
+        argv = self._argv("kill-session", "-t", f"={name}")
+        try:
+            done = self.runner(argv, COMMAND_TIMEOUT)
+        except TmuxError:
+            return False
+        return done.returncode == 0
+
+    def attach_argv(self, name: str) -> list[str]:
+        return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", f"={name}")
 
 
 __all__ = [
     "COMMAND_TIMEOUT",
+    "GROUP_NAME",
     "GLOBAL_OPTIONS",
     "IDENTITY_FORMAT",
     "LIST_FORMAT",
@@ -323,6 +367,7 @@ __all__ = [
     "TmuxError",
     "TmuxSetupError",
     "check_argv",
+    "group_name",
     "parse_pane_list",
     "run_subprocess",
 ]

@@ -68,6 +68,12 @@ class FakePanes:
             raise TmuxError("tmux failed")
         return list(self.entries)
 
+    kills: list[str] = field(default_factory=list)
+
+    def kill_group(self, name: str) -> bool:
+        self.kills.append(name)
+        return True
+
 
 @dataclass
 class FakeLock:
