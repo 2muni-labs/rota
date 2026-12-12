@@ -206,7 +206,8 @@ WORKSPACE_PROFILE = """\
 (allow process-exec
   (literal (param "PYTHON_EXE"))
   (literal (param "PYTHON_REAL"))
-  (literal (string-append (param "PYTHON_BASE") "/Resources/Python.app/Contents/MacOS/Python"))
+  (literal (string-append (param "PYTHON_BASE") \
+"/Resources/Python.app/Contents/MacOS/Python"))
   (literal (param "TMUX"))
   (literal (param "TMUX_REAL")))
 (allow file-read* (subpath (param "TMUX_PREFIX")))
@@ -228,7 +229,7 @@ WORKSPACE_PROFILE = """\
 (allow network-outbound (remote unix-socket (path-literal (param "TMUX_SOCKET"))))
 (allow network-outbound (remote unix-socket (path-literal (param "RELAY_SOCKET"))))
 (allow system-socket)
-"""  # noqa: E501
+"""
 
 TAILSCALE_DIR = Path("/Library/Tailscale")
 
