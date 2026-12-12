@@ -735,15 +735,6 @@ def run_resume_only(
         return _resume_report(conn, env, report, installed_at=installed_at)
 
 
-def _restart_agent(env: UpgradeEnv, argv: list[str]) -> str:
-    """Stop a long-running agent once so that launchd starts the new code."""
-    try:
-        result = env.run(argv, timeout=30)
-    except OSError, subprocess.SubprocessError:
-        return "failed"
-    return service.workspace_restart_status(result.returncode)
-
-
 def run_upgrade(
     conn: sqlite3.Connection,
     env: UpgradeEnv,
@@ -811,8 +802,12 @@ def run_upgrade(
             and env.uid is not None
         ):
             # The relay first: the workspace server talks to it.
-            relay = _restart_agent(env, service.relay_kill_argv(env.uid))
-            server = _restart_agent(env, service.workspace_kill_argv(env.uid))
+            relay = service.restart_agent(
+                service.relay_kill_argv(env.uid), run=env.run, timeout=30
+            )
+            server = service.restart_agent(
+                service.workspace_kill_argv(env.uid), run=env.run, timeout=30
+            )
             report = replace(report, relay_restart=relay, workspace_restart=server)
 
         if outcome in (UpgradeOutcome.NONE, UpgradeOutcome.INSTALLED) or (

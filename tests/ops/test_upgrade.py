@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from rota import github, store
+from rota import github, store, upgrade
 from rota.github import Release
 from rota.models import Grade, Lane, Task, TaskState
 from rota.upgrade import (
@@ -1096,6 +1096,29 @@ def test_a_rollback_restarts_the_workspace_server_too(world: World) -> None:
     assert kills(world) == BOTH
     assert world.runner.calls[-2:] == BOTH
     assert EXIT_CODES[report.outcome] == 20
+
+
+def test_restarts_go_through_service_restart_agent(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m-relay-restart-dedupe: one restart helper in service.py.
+    assert not hasattr(upgrade, "_restart_agent")
+    seen: list[tuple[list[str], object]] = []
+
+    def spy(argv: Sequence[str], *, run: object = None, timeout: object = None) -> str:
+        seen.append((list(argv), timeout))
+        return "restarted"
+
+    monkeypatch.setattr(upgrade.service, "restart_agent", spy)
+    world.repos.release_tag("v0.27.0")
+    world.uid = 501
+    report = world.run()
+    assert (report.relay_restart, report.workspace_restart) == (
+        "restarted",
+        "restarted",
+    )
+    assert seen == [(RELAY_KILL, 30), (KILL, 30)]
+    assert kills(world) == []
 
 
 @pytest.mark.parametrize(
