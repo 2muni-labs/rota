@@ -232,6 +232,16 @@ def workspace_restart_status(returncode: int) -> str:
     return "failed"
 
 
+def restart_agent(
+    argv: Sequence[str],
+    *,
+    run: Callable[..., subprocess.CompletedProcess[str]] = run_command,
+    timeout: float | None = None,
+) -> str:
+    """Stop a launchd agent with TERM so that KeepAlive starts it again."""
+    raise NotImplementedError
+
+
 def restart_workspace(*, uid: int, run: Runner = run_command) -> str:
     """Stop the workspace server so that launchd starts it again (KeepAlive)."""
     try:

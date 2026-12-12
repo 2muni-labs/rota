@@ -4,6 +4,7 @@ The real sandbox-exec checks of the profile are in test_sandbox_real.py.
 """
 
 import dataclasses
+import hashlib
 import os
 import re
 import shutil
@@ -469,3 +470,19 @@ def test_workspace_sandbox_takes_the_port_bounds(tmp_path: Path) -> None:
 
 def test_the_tailscale_directory() -> None:
     assert sandbox.TAILSCALE_DIR == Path("/Library/Tailscale")
+
+
+# m-relay-restart-dedupe: no noqa over the whole profile, same rules.
+
+PROFILE_DIGEST = "a3e6e25b96b8f9653eca43828cef7a571cba6f52527ff3e2296f8c18d0ffd91b"
+
+
+def test_the_sandbox_module_has_no_line_length_noqa() -> None:
+    source = Path(sandbox.__file__).read_text(encoding="utf-8")
+    assert "noqa: E501" not in source
+
+
+def test_the_workspace_profile_rules_are_unchanged() -> None:
+    normalized = " ".join(sandbox.WORKSPACE_PROFILE.split())
+    digest = hashlib.sha256(normalized.encode()).hexdigest()
+    assert digest == PROFILE_DIGEST
