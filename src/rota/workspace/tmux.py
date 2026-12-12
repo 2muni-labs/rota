@@ -34,6 +34,7 @@ MAX_SIZE = 1000
 COMMAND_TIMEOUT = 5.0
 WINDOW_ID = re.compile(r"@(0|[1-9][0-9]{0,8})")
 PANE_ID = re.compile(r"%(0|[1-9][0-9]{0,8})")
+GROUP_NAME = re.compile(r"ws-p(0|[1-9][0-9]{0,8})")
 _SIZE = re.compile(r"[1-9][0-9]{0,3}")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
 
@@ -189,6 +190,11 @@ def _tail_allowed(tail: tuple[str, ...]) -> bool:
     return False
 
 
+def group_name(pane_id: str) -> str:
+    """ws-p<N> for pane %N; CommandRefused for a bad pane id (ADR 0059)."""
+    raise NotImplementedError
+
+
 def check_argv(argv: Sequence[str], *, tmux: str, socket: str) -> None:
     if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence):
         raise CommandRefused("tmux argv must be a sequence of strings")
@@ -301,12 +307,23 @@ class Tmux:
             return []
         raise TmuxError(f"tmux list-panes exited {done.returncode}")
 
+    def open_group(self, pane_id: str, window_id: str) -> str:
+        """Create the instance's grouped session showing the window (ADR 0059)."""
+        raise NotImplementedError
+
+    def select_group_window(self, name: str, window_id: str) -> None:
+        raise NotImplementedError
+
+    def kill_group(self, name: str) -> bool:
+        raise NotImplementedError
+
     def attach_argv(self, window_id: str) -> list[str]:
         return self._argv("attach-session", "-E", "-f", "ignore-size", "-t", window_id)
 
 
 __all__ = [
     "COMMAND_TIMEOUT",
+    "GROUP_NAME",
     "GLOBAL_OPTIONS",
     "IDENTITY_FORMAT",
     "LIST_FORMAT",
@@ -323,6 +340,7 @@ __all__ = [
     "TmuxError",
     "TmuxSetupError",
     "check_argv",
+    "group_name",
     "parse_pane_list",
     "run_subprocess",
 ]

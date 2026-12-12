@@ -655,6 +655,11 @@ class PaneTerminal:
         return self._session
 
     @property
+    def group(self) -> str | None:
+        """The instance's grouped session, once start() made it (ADR 0059)."""
+        raise NotImplementedError
+
+    @property
     def unreaped(self) -> int:
         return len(self._unreaped)
 

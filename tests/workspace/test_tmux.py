@@ -134,8 +134,16 @@ ALLOWED_TAILS = [
     ("resize-window", "-t", "@3", "-x", "1", "-y", "1000"),
     ("resize-window", "-t", "@3", "-x", "1000", "-y", "1"),
     ("resize-window", "-t", "@3", "-x", "100", "-y", "30"),
-    ("attach-session", "-E", "-f", "ignore-size", "-t", "@0"),
-    ("attach-session", "-E", "-f", "ignore-size", "-t", "@42"),
+    # One grouped session per instance (m-ws-group, ADR 0059).
+    ("new-session", "-d", "-t", "%0", "-s", "ws-p0"),
+    ("new-session", "-d", "-t", "%42", "-s", "ws-p42"),
+    ("new-session", "-d", "-t", "%123456789", "-s", "ws-p123456789"),
+    ("select-window", "-t", "=ws-p0:@0"),
+    ("select-window", "-t", "=ws-p42:@17"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p42"),
+    ("kill-session", "-t", "=ws-p0"),
+    ("kill-session", "-t", "=ws-p42"),
 ]
 
 
@@ -227,7 +235,19 @@ REFUSED_TAILS = [
     ("resize-window", "-t", "@3", "-x", "80"),
     ("resize-window", "-t", "%3", "-x", "80", "-y", "30"),
     ("resize-window", "-A", "-t", "@3"),
-    # attach-session other than the one form
+    # attach-session other than the one form; never a window id any more
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "@0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "@42"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "ws-p0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=rota-x"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p0:@0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p01"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p1234567890"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=WS-p0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "==ws-p0"),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p0 "),
+    ("attach-session", "-E", "-f", "ignore-size", "-t", "=ws-p0\n"),
     ("attach-session", "-t", "@0"),
     ("attach-session", "-E", "-t", "@0"),
     ("attach-session", "-E", "-f", "ignore-size", "-t", "$0"),
@@ -239,6 +259,44 @@ REFUSED_TAILS = [
     ("attach-session", "-t", "@0", "-E", "-f", "ignore-size"),
     ("attach-session", "-E", "-f", "ignore-size", "-c", "/tmp", "-t", "@0"),
     ("attach-session", "-E", "-f", "ignore-size", "-t", "@0", "-r"),
+    # new-session other than the one form
+    ("new-session", "-d", "-t", "%0", "-s", "ws-p1"),
+    ("new-session", "-d", "-t", "%0", "-s", "=ws-p0"),
+    ("new-session", "-d", "-t", "@0", "-s", "ws-p0"),
+    ("new-session", "-d", "-t", "rota-x", "-s", "ws-p0"),
+    ("new-session", "-d", "-t", "=%0", "-s", "ws-p0"),
+    ("new-session", "-d", "-t", "%0", "-s", "rota-y"),
+    ("new-session", "-d", "-t", "%01", "-s", "ws-p01"),
+    ("new-session", "-t", "%0", "-s", "ws-p0"),
+    ("new-session", "-d", "-s", "ws-p0"),
+    ("new-session", "-d", "-s", "ws-p0", "-t", "%0"),
+    ("new-session", "-d", "-t", "%0", "-s", "ws-p0", "/bin/sh"),
+    ("new-session", "-d", "-t", "%0", "-s", "ws-p0", "-c", "/tmp"),
+    ("new-session", "-d", "-t", "%0", "-s", "ws-p0", ";", "new-window"),
+    ("new-session", "-A", "-d", "-t", "%0", "-s", "ws-p0"),
+    # select-window other than the one form
+    ("select-window", "-t", "ws-p0:@0"),
+    ("select-window", "-t", "=rota-x:@0"),
+    ("select-window", "-t", "=ws-p0"),
+    ("select-window", "-t", "=ws-p0:"),
+    ("select-window", "-t", "=ws-p0:@0.0"),
+    ("select-window", "-t", "=ws-p0:%0"),
+    ("select-window", "-t", "=ws-p0:@01"),
+    ("select-window", "-t", "=ws-p0:@0:@1"),
+    ("select-window", "-t", "@0"),
+    ("select-window", "-l", "-t", "=ws-p0:@0"),
+    ("select-window", "-t", "=ws-p0:@0", ";", "new-window"),
+    # kill-session other than the one form
+    ("kill-session", "-t", "ws-p0"),
+    ("kill-session", "-t", "=rota-x"),
+    ("kill-session", "-t", "rota-x"),
+    ("kill-session", "-t", "=ws-p0:@0"),
+    ("kill-session", "-t", "=ws-p01"),
+    ("kill-session", "-a", "-t", "=ws-p0"),
+    ("kill-session", "-C", "-t", "=ws-p0"),
+    ("kill-session",),
+    ("kill-session", "-t", "=ws-p0", ";", "kill-server"),
+    ("kill-server",),
     ("-S", "/tmp/x", "list-keys"),
     ("-L", "default", "list-keys"),
     ("-f", "/tmp/x.conf", "list-keys"),
@@ -308,6 +366,7 @@ def test_check_argv_refuses_a_bad_window_id(window: str) -> None:
         ("set-option", "-w", "-t", window, "window-size", "manual"),
         ("resize-window", "-t", window, "-x", "80", "-y", "24"),
         ("attach-session", "-E", "-f", "ignore-size", "-t", window),
+        ("select-window", "-t", f"=ws-p1:{window}"),
     ):
         with pytest.raises(CommandRefused):
             check_argv([TMUX, "-S", SOCKET, *tail], tmux=TMUX, socket=SOCKET)
@@ -646,12 +705,16 @@ def test_window_commands_refuse_a_bad_window(window: str) -> None:
         t.resize_window(window, 80, 24)
     with pytest.raises(CommandRefused):
         t.attach_argv(window)
+    with pytest.raises(CommandRefused):
+        t.select_group_window("ws-p1", window)
+    with pytest.raises(CommandRefused):
+        t.open_group("%1", window)
     assert fake.calls == []
 
 
 def test_attach_argv_is_built_but_not_run() -> None:
     t, fake = make()
-    assert t.attach_argv("@7") == [
+    assert t.attach_argv("ws-p7") == [
         TMUX,
         "-S",
         SOCKET,
@@ -660,14 +723,14 @@ def test_attach_argv_is_built_but_not_run() -> None:
         "-f",
         "ignore-size",
         "-t",
-        "@7",
+        "=ws-p7",
     ]
     assert fake.calls == []
 
 
 def test_the_default_runner_is_run_subprocess() -> None:
     t = Tmux(Path(TMUX), Path(SOCKET))
-    assert t.attach_argv("@0")[0] == TMUX
+    assert t.attach_argv("ws-p0")[0] == TMUX
 
 
 # --- run_subprocess --------------------------------------------------------------
@@ -713,3 +776,125 @@ def test_run_subprocess_turns_a_missing_program_into_tmux_error(
     with pytest.raises(TmuxError) as caught:
         tmux.run_subprocess([str(tmp_path / "no-tmux"), "list-keys"], 5.0)
     assert caught.value.__suppress_context__
+
+
+# --- grouped sessions (m-ws-group, ADR 0059) -------------------------------------
+
+BAD_GROUPS = [
+    "",
+    "ws-p",
+    "ws-p01",
+    "ws-p-1",
+    "ws-p1234567890",
+    "=ws-p1",
+    "ws-p1:",
+    "ws-p1 ",
+    "ws-p1\n",
+    "WS-p1",
+    "rota-x",
+    "ws-p１",
+    "%1",
+    "@1",
+]
+
+
+def test_group_name_follows_the_pane_number() -> None:
+    assert tmux.group_name("%0") == "ws-p0"
+    assert tmux.group_name("%42") == "ws-p42"
+    assert tmux.group_name("%123456789") == "ws-p123456789"
+    assert tmux.GROUP_NAME.fullmatch("ws-p42")
+    assert not tmux.GROUP_NAME.fullmatch("ws-p042")
+    assert "GROUP_NAME" in tmux.__all__
+    assert "group_name" in tmux.__all__
+
+
+@pytest.mark.parametrize("pane", BAD_PANES)
+def test_group_name_refuses_a_bad_pane(pane: str) -> None:
+    with pytest.raises(CommandRefused):
+        tmux.group_name(pane)
+
+
+def test_open_group_replaces_a_leftover_then_creates_and_selects() -> None:
+    t, fake = make()
+    assert t.open_group("%7", "@3") == "ws-p7"
+    assert fake.calls == [
+        ("kill-session", "-t", "=ws-p7"),
+        ("new-session", "-d", "-t", "%7", "-s", "ws-p7"),
+        ("select-window", "-t", "=ws-p7:@3"),
+    ]
+    assert fake.timeouts == [tmux.COMMAND_TIMEOUT] * 3
+
+
+def test_open_group_ignores_a_missing_leftover() -> None:
+    # Measured on tmux 3.8: exit 1 and "can't find session: ws-p7".
+    missing = Completed(1, b"", b"can't find session: ws-p7\n")
+    t, fake = make(FakeRunner({("kill-session", "-t", "=ws-p7"): missing}))
+    assert t.open_group("%7", "@3") == "ws-p7"
+    assert len(fake.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        ("new-session", "-d", "-t", "%7", "-s", "ws-p7"),
+        ("select-window", "-t", "=ws-p7:@3"),
+    ],
+)
+def test_open_group_cleans_up_and_fails_when_a_step_fails(
+    failing: tuple[str, ...],
+) -> None:
+    bad = Completed(1, b"", b"secret tmux text\n")
+    t, fake = make(FakeRunner({failing: bad}))
+    with pytest.raises(TmuxError) as raised:
+        t.open_group("%7", "@3")
+    assert "secret" not in str(raised.value)
+    assert fake.calls[-1] == ("kill-session", "-t", "=ws-p7")
+    assert fake.calls.index(failing) == len(fake.calls) - 2
+    assert fake.calls.count(("select-window", "-t", "=ws-p7:@3")) <= 1
+
+
+@pytest.mark.parametrize("pane", BAD_PANES)
+def test_open_group_refuses_a_bad_pane_without_running_tmux(pane: str) -> None:
+    t, fake = make()
+    with pytest.raises(CommandRefused):
+        t.open_group(pane, "@3")
+    assert fake.calls == []
+
+
+def test_select_group_window() -> None:
+    t, fake = make()
+    t.select_group_window("ws-p7", "@3")
+    assert fake.calls == [("select-window", "-t", "=ws-p7:@3")]
+    bad = Completed(1, b"", b"secret\n")
+    t, fake = make(FakeRunner({("select-window", "-t", "=ws-p7:@3"): bad}))
+    with pytest.raises(TmuxError) as raised:
+        t.select_group_window("ws-p7", "@3")
+    assert "secret" not in str(raised.value)
+
+
+@pytest.mark.parametrize(("code", "result"), [(0, True), (1, False), (2, False)])
+def test_kill_group_reports_without_raising(code: int, result: bool) -> None:
+    answer = Completed(code, b"", b"can't find session: ws-p7\n")
+    t, fake = make(FakeRunner({("kill-session", "-t", "=ws-p7"): answer}))
+    assert t.kill_group("ws-p7") is result
+    assert fake.calls == [("kill-session", "-t", "=ws-p7")]
+
+
+def test_kill_group_passes_on_a_tmux_that_cannot_run() -> None:
+    def broken(argv: Sequence[str], timeout: float) -> Completed:
+        raise TmuxError("tmux could not start")
+
+    t = Tmux(Path(TMUX), Path(SOCKET), broken)
+    assert t.kill_group("ws-p7") is False
+
+
+@pytest.mark.parametrize("name", BAD_GROUPS)
+def test_group_commands_refuse_a_bad_name_without_running_tmux(name: str) -> None:
+    t, fake = make()
+    with pytest.raises(CommandRefused):
+        t.kill_group(name)
+    with pytest.raises(CommandRefused):
+        t.select_group_window(name, "@3")
+    with pytest.raises(CommandRefused):
+        t.attach_argv(name)
+    assert fake.calls == []

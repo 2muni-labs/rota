@@ -23,6 +23,7 @@ TERMINAL_POLL: Final = 1.0
 
 class PaneLister(Protocol):
     def list_panes(self) -> list[tmux.PaneEntry]: ...
+    def kill_group(self, name: str) -> bool: ...
 
 
 class LockSource(Protocol):
@@ -53,6 +54,8 @@ def _instance(server_pid: int, window_id: str, pane_id: str, end: str) -> str:
 class PaneLike(Protocol):
     @property
     def session(self) -> terminal.Session: ...
+    @property
+    def group(self) -> str | None: ...
     def start(self) -> terminal.Session: ...
     def open(
         self, key: Hashable, panel_id: str, resume: tuple[int, int] | None
