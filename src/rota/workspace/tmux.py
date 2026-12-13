@@ -327,7 +327,11 @@ class Tmux:
         select = self._argv("select-window", "-t", f"={name}:{window_id}")
         self.kill_group(name)
         for argv in (new, select):
-            done = self.runner(argv, COMMAND_TIMEOUT)
+            try:
+                done = self.runner(argv, COMMAND_TIMEOUT)
+            except TmuxError:
+                self.kill_group(name)
+                raise
             if done.returncode != 0:
                 self.kill_group(name)
                 raise TmuxError(f"tmux {argv[3]} exited {done.returncode}")
