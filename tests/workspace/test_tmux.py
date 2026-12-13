@@ -853,6 +853,60 @@ def test_open_group_cleans_up_and_fails_when_a_step_fails(
     assert fake.calls.count(("select-window", "-t", "=ws-p7:@3")) <= 1
 
 
+@dataclass
+class RaisingRunner(FakeRunner):
+    """Raises a TmuxError, as run_subprocess does on a timeout.
+
+    ``raises`` names the tails that raise on every call. When
+    ``cleanup_raises`` is set, the kill-session after the failing step raises
+    too, while the first kill-session still answers normally.
+    """
+
+    raises: frozenset[tuple[str, ...]] = frozenset()
+    cleanup_raises: bool = False
+    raised: list[TmuxError] = field(default_factory=list)
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> Completed:
+        done = super().__call__(argv, timeout)
+        tail = tail_of(argv)
+        if tail in self.raises:
+            error = TmuxError(f"tmux timed out after {timeout}s")
+            self.raised.append(error)
+            raise error
+        if (
+            self.cleanup_raises
+            and tail[0] == "kill-session"
+            and any(c in self.raises for c in self.calls)
+        ):
+            raise TmuxError(f"tmux timed out after {timeout}s")
+        return done
+
+
+@pytest.mark.parametrize("cleanup_raises", [False, True])
+@pytest.mark.parametrize(
+    "failing",
+    [
+        ("new-session", "-d", "-t", "%7", "-s", "ws-p7"),
+        ("select-window", "-t", "=ws-p7:@3"),
+    ],
+)
+def test_open_group_cleans_up_when_a_step_raises(
+    failing: tuple[str, ...], cleanup_raises: bool
+) -> None:
+    kill = ("kill-session", "-t", "=ws-p7")
+    fake = RaisingRunner(raises=frozenset({failing}), cleanup_raises=cleanup_raises)
+    t, _ = make(fake)
+    with pytest.raises(TmuxError) as raised:
+        t.open_group("%7", "@3")
+    assert len(fake.raised) == 1
+    assert raised.value is fake.raised[0]
+    assert fake.calls[0] == kill
+    assert fake.calls[-1] == kill
+    assert fake.calls.index(failing) == len(fake.calls) - 2
+    assert fake.calls.count(("select-window", "-t", "=ws-p7:@3")) <= 1
+    assert fake.calls.count(kill) == 2
+
+
 @pytest.mark.parametrize("pane", BAD_PANES)
 def test_open_group_refuses_a_bad_pane_without_running_tmux(pane: str) -> None:
     t, fake = make()
