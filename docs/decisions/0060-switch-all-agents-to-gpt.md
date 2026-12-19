@@ -112,7 +112,7 @@ ADR 0052(2026-12-08)는 GPT 사용을 멈추고 메인, 구현, 탐색, 리뷰�
 
 guard(`src/rota/guard.py`)는 `codex` 직접 실행을 막습니다. 이 차단은 우회하지 않습니다. 1단계 측정은 다음 순서로 합니다.
 
-1. 작은 rota 작업으로 guard에 측정용 예외를 넣습니다. `CODEX_HOME`이 `~/.rota/codex-measure/` 아래를 가리키는 `env CODEX_HOME=… codex …` 형식만 허용하고, 그 밖의 `codex` 실행은 그대로 막습니다. guard는 안전 경로라 L3 리뷰와 깊은 리뷰를 거칩니다.
+1. 작은 rota 작업으로 guard에 측정용 예외를 넣습니다. `CODEX_HOME=~/.rota/codex-measure/<이름> codex …`처럼 명령 앞에 붙인 할당이 측정 홈 아래를 가리키는 최상위 실행만 허용하고, `env`·`sudo` 같은 감싸는 명령을 거친 실행과 그 밖의 `codex` 실행은 그대로 막습니다(기술 설계의 pre-bash 판정). guard는 안전 경로라 L3 리뷰와 깊은 리뷰를 거칩니다.
 2. 예외가 머지·설치된 뒤 Claude 메인이 별도 시험 tmux에서 측정합니다.
 3. 3단계에서 rota가 Codex 경로(레인 B, explore, review)를 다시 갖추면 이 예외의 범위를 다시 정합니다. 6단계 전까지 메인이 Codex를 직접 실행할 다른 이유는 없습니다.
 
