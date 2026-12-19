@@ -1,6 +1,6 @@
 # 0052. GPT(Codex·ChatGPT) 사용을 멈추고 Claude만 씀
 
-- 상태: 결정됨
+- 상태: 결정됨, 일부 대체됨 (0060)
 - 날짜: 2026-12-08
 - 관련 문서: 요건 정의(역할, 레인), 기술 설계(레인, `rota explore`, `rota review`), 실행 설계(레인,
   메인 세션, 리뷰), 보안 설계(Codex 프로필과 프록시), `config/main.md`, `CLAUDE.md`,
