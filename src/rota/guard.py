@@ -197,6 +197,40 @@ def _executable_index(words: list[str]) -> int:
     return index
 
 
+_MEASURE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _measurement_home(value: str, home: str | None) -> bool:
+    """Whether a CODEX_HOME value is a fixed path under the measurement root."""
+    if "__rota_substitution__" in value:
+        return False
+    prefixes = [
+        "~/.rota/codex-measure/",
+        "$HOME/.rota/codex-measure/",
+        "${HOME}/.rota/codex-measure/",
+    ]
+    if home is not None:
+        prefixes.append(home.rstrip("/") + "/.rota/codex-measure/")
+    for prefix in prefixes:
+        if value.startswith(prefix):
+            names = value[len(prefix) :].split("/")
+            return all(
+                _MEASURE_NAME.fullmatch(name) and name not in {".", ".."}
+                for name in names
+            )
+    return False
+
+
+def _codex_measurement(assignments: list[str], home: str | None) -> bool:
+    """Whether every CODEX_HOME assignment is a measurement home and one exists."""
+    values = [
+        word[len("CODEX_HOME=") :]
+        for word in assignments
+        if word.startswith("CODEX_HOME=")
+    ]
+    return bool(values) and all(_measurement_home(value, home) for value in values)
+
+
 def _force_push(args: list[str]) -> bool:
     if "push" not in args:
         return False
@@ -349,7 +383,9 @@ def _judge_mise(args: list[str], *, home: str | None, budget: _Budget) -> Verdic
     if not any(arg in {"exec", "x"} for arg in options):
         return Verdict("allow")
 
-    result = _judge_simple(args[separator + 1 :], home=home, budget=budget)
+    result = _judge_simple(
+        args[separator + 1 :], home=home, budget=budget, top_level=False
+    )
     if result.decision == "deny":
         return result
     index = 0
@@ -367,7 +403,7 @@ def _judge_mise(args: list[str], *, home: str | None, budget: _Budget) -> Verdic
             command = arg[2:]
         else:
             continue
-        verdict = _judge(command, home=home, budget=budget)
+        verdict = _judge(command, home=home, budget=budget, top_level=False)
         if verdict.decision == "deny":
             return verdict
         if verdict.decision == "ask":
@@ -384,7 +420,9 @@ def _sudo_shell_option(arg: str) -> bool:
     return arg.startswith("-") and ("s" in arg or "i" in arg)
 
 
-def _judge_simple(words: list[str], *, home: str | None, budget: _Budget) -> Verdict:
+def _judge_simple(
+    words: list[str], *, home: str | None, budget: _Budget, top_level: bool = True
+) -> Verdict:
     budget.spend(len(words) + 1)
     secrets = ["~/.rota/secrets", "$HOME/.rota/secrets", "${HOME}/.rota/secrets"]
     if home is not None:
@@ -410,9 +448,13 @@ def _judge_simple(words: list[str], *, home: str | None, budget: _Budget) -> Ver
             key = (shell_mode, tuple(wrapped))
             verdict = budget.wrapped.get(key)
             if verdict is None:
-                verdict = _judge_simple(wrapped, home=home, budget=budget)
+                verdict = _judge_simple(
+                    wrapped, home=home, budget=budget, top_level=False
+                )
                 if shell_mode and wrapped and verdict.decision != "deny":
-                    joined_verdict = _judge(" ".join(wrapped), home=home, budget=budget)
+                    joined_verdict = _judge(
+                        " ".join(wrapped), home=home, budget=budget, top_level=False
+                    )
                     if joined_verdict.decision == "deny" or verdict.decision == "allow":
                         verdict = joined_verdict
                 budget.wrapped[key] = verdict
@@ -424,6 +466,8 @@ def _judge_simple(words: list[str], *, home: str | None, budget: _Budget) -> Ver
     if executable == "mise":
         return _judge_mise(args, home=home, budget=budget)
     if executable == "codex":
+        if top_level and _codex_measurement(words[:index], home):
+            return Verdict("allow")
         return Verdict("deny", "Codex 직접 실행은 차단합니다. rota를 사용하세요.")
     if executable == "claude" and any(arg in {"-p", "--print"} for arg in args):
         return Verdict("deny", "Claude 비대화형 직접 실행은 차단합니다.")
@@ -449,7 +493,9 @@ def _judge_simple(words: list[str], *, home: str | None, budget: _Budget) -> Ver
     if executable in {"bash", "sh", "zsh"}:
         for index, arg in enumerate(args[:-1]):
             if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
-                return _judge(args[index + 1], home=home, budget=budget)
+                return _judge(
+                    args[index + 1], home=home, budget=budget, top_level=top_level
+                )
     return Verdict("allow")
 
 
@@ -457,7 +503,9 @@ def judge(command: str, *, home: str | None) -> Verdict:
     return _judge(command, home=home, budget=_Budget())
 
 
-def _judge(command: str, *, home: str | None, budget: _Budget) -> Verdict:
+def _judge(
+    command: str, *, home: str | None, budget: _Budget, top_level: bool = True
+) -> Verdict:
     try:
         if len(command) > _MAX_COMMAND_CHARS:
             raise ValueError("Command is too long to judge")
@@ -465,7 +513,9 @@ def _judge(command: str, *, home: str | None, budget: _Budget) -> Verdict:
         commands, _ = _commands(command)
         result = Verdict("allow")
         for words in commands:
-            verdict = _judge_simple(words, home=home, budget=budget)
+            verdict = _judge_simple(
+                words, home=home, budget=budget, top_level=top_level
+            )
             if verdict.decision == "deny":
                 return verdict
             if verdict.decision == "ask":
