@@ -106,7 +106,8 @@ merges.
 ## Dots intake (stopped)
 
 The ChatGPT Dots intake through `2muni-labs/rota-inbox` (ADR 0042) is stopped
-(ADR 0052). Do not offer `rota-inbox` issues in a plan, and do not comment on them.
+(ADR 0052; ADR 0060 D8 keeps it stopped). Do not offer `rota-inbox` issues in a plan,
+and do not comment on them.
 
 - If the ChatGPT GitHub App (`chatgpt-codex-connector`) is ever found installed on
   this repository, report it to the user (ADR 0041).
