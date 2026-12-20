@@ -223,3 +223,29 @@ def test_generated_commands_follow_the_rule() -> None:
         assert judge(command, home=HOME) == expected, command
         allowed_count += allowed
     assert 300 < allowed_count < 2700
+
+
+NESTED_DENY = [
+    # a wrapper or mise around a shell that runs the measurement form (#999 review P2)
+    "env bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "env -i bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex exec x'",
+    "sudo bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "nohup bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "time bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "command bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "exec bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "mise exec -- bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "mise x -- bash -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "mise x -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "mise exec -c 'CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "env env CODEX_HOME=~/.rota/codex-measure/a codex",
+    "env nohup CODEX_HOME=~/.rota/codex-measure/a codex",
+    "bash -c 'env CODEX_HOME=~/.rota/codex-measure/a codex'",
+    "bash -c 'mise exec -- bash -c \"CODEX_HOME=~/.rota/codex-measure/a codex\"'",
+    "env bash -c 'bash -c \"CODEX_HOME=~/.rota/codex-measure/a codex\"'",
+]
+
+
+@pytest.mark.parametrize("command", NESTED_DENY)
+def test_nested_wrappers_stay_denied(command: str) -> None:
+    assert judge(command, home=HOME).decision == "deny", command
