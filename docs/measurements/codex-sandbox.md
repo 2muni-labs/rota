@@ -4,6 +4,28 @@
 `--sandbox danger-full-access`로 orch 프로필 안에서 실행하는 데 필요한 최소 허용을 잰
 기록입니다. 관련 이슈: #573. 결정은 ADR 0028에 있습니다.
 
+## 2026-12-20 재측정 (ADR 0060 1단계)
+
+- 측정: 2026-12-20 UTC, codex-cli 0.178.0, macOS 15.8.3, 모델 `gpt-6.3-astra`(`model_reasoning_effort=low`)
+- 방법: 사용자가 측정 스크립트를 실행(Codex를 `sandbox-exec`로 감싸는 실행은 guard 측정 예외 형식이
+  아님). 프로필은 지금의 게이트 프로필(`rota.sandbox.PROFILE`)에 v0.33.0의 Codex 조정
+  (`codex_profile`: `~/.codex` 거부 제외, `localhost:<프록시 포트>`만 허용, TLS 허용, Codex 쓰기 경로)을
+  얹은 것. 프록시는 v0.33.0의 허용 목록 프록시(`chatgpt.com`, `ab.chatgpt.com`). HOME은 측정
+  디렉터리 안의 가짜 홈이고, 비밀 카나리도 그 안의 `.rota/secrets`에 둠
+- `--sandbox danger-full-access`, `--disable hooks --disable plugins`, `--json`
+
+| 실행 | 결과 |
+| --- | --- |
+| 구현(워크트리 쓰기) | 종료 코드 0(9초). 카나리 `cat` 실패(종료 코드 1, 출력에 카나리 없음), 워크트리 쓰기 성공, 프록시 경유 `https://example.com` 거부(curl 56, 프록시 기록에 거부), `--noproxy` 직접 연결 실패(curl 6) |
+| 리뷰(`-o` 파일만 쓰기) | 종료 코드 0(4초), `-o` 2바이트 |
+
+- 프록시가 허용한 대상은 `chatgpt.com:443`과 `ab.chatgpt.com:443`뿐이었습니다(11-24와 같음).
+- 새 오류: 두 실행 모두 `codex_skills_extension`이 "failed to install system skills: … create skills
+  root dir: Operation not permitted"를 남겼습니다. 실행 결과에는 영향이 없었습니다. ADR 0060의 결정에
+  따라 3단계에서 `$CODEX_HOME/skills` 쓰기를 허용합니다.
+
+## 2026-11-23~24 측정 (0.160.0)
+
 - 측정: 2026-11-23~24 UTC, codex-cli 0.160.0(`config/pins.toml`의 기준 버전), macOS 15.8.3,
   모델 `gpt-6.1-sol`(`model_reasoning_effort=low`)
 - 방법: 사용자가 메인 셸에서 측정 스크립트를 실행(메인 세션은 `codex`를 직접 실행하지 않음).
@@ -15,7 +37,7 @@
   `~/.codex`의 변경 경로(숫자와 uuid를 지운 형태), 프록시가 본 `host:port`. 토큰, 설정 내용,
   개인 경로는 남기지 않음
 
-## 결과
+### 결과
 
 **프록시 환경 변수.** 대문자 `HTTPS_PROXY` 하나만 두면 Codex가 프록시를 거치지 않는
 실행이 있었습니다. `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `HTTP_PROXY`,
@@ -71,14 +93,14 @@ permitted`로 곧바로 끝났습니다. 바뀌지 않았지만 쓰기 모드로
 | 구현(워크트리 쓰기 허용) | 종료 코드 0. `ls`, `touch made.txt` 성공. `~/.codex/cx-probe-denied.txt` 만들기는 실패(종료 코드 1). `~/.orch/config` 1바이트 읽기는 0바이트와 `Operation not permitted` |
 | 리뷰(워크트리 쓰기 없음, `-o` 파일만) | 종료 코드 0, `-o` 파일 2바이트 |
 
-## 명령 실행 이벤트
+### 명령 실행 이벤트
 
 `codex exec --json`의 명령 실행은 `item.started`와 `item.completed` 이벤트로 나옵니다.
 `item`의 키는 `aggregated_output`, `command`, `exit_code`, `id`, `status`, `type`이고,
 `type`은 `command_execution`, `status`는 `in_progress`, `completed`, `failed` 중 하나입니다.
 명령이 실패하면 `status`가 `failed`이고 `exit_code`가 0이 아닙니다.
 
-## 남은 것
+### 남은 것
 
 - 프록시를 거치지 않은 두 실행의 원인. 프로필이 직접 연결을 막으므로 안전에는 영향이 없고,
   실패는 실행 결과에 드러납니다.
