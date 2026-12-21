@@ -144,12 +144,6 @@ def parse_task(text: str) -> TaskSpec:
             raise TaskFileError("Task cannot depend on itself")
     if "tests" in data and (data["tests"] != "none" or grade != Grade.L1):
         raise TaskFileError("tests may only be none on L1")
-    codex_efforts = {
-        Grade.L1: Effort.LOW,
-        Grade.L2: Effort.MEDIUM,
-        Grade.L3: Effort.HIGH,
-        Grade.L3R: Effort.XHIGH,
-    }
     claude = {
         Grade.L1: ("haiku", None),
         Grade.L2: ("sonnet", None),
@@ -161,7 +155,7 @@ def parse_task(text: str) -> TaskSpec:
         isinstance(data["model"], str)
         and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", data["model"]) is not None
         and data["model"] not in ("haiku", "sonnet", "opus")
-        and effort == codex_efforts[grade]
+        and effort is not None
     )
     claude_match = pair == claude[grade]
     if not (
