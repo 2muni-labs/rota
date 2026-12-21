@@ -446,7 +446,17 @@ def handle_wait_end(
     return ""
 
 
-def run_hook(name: str) -> int:
+def handle_codex_stop(
+    stdin_text: str, environ: Mapping[str, str], *, now: datetime | None = None
+) -> str:
+    """Codex Stop: end the open wait and start the idle wait (design 5.6).
+
+    Notices reach the session through codex queue (ADR 0060 D9), never here.
+    """
+    raise NotImplementedError
+
+
+def run_hook(name: str, *, agent: str | None = None) -> int:
     """Run one hook in its own output format (technical design 5.3)."""
     failure_output = guard._FAILURE_OUTPUT if name == "pre-bash" else ""
 

@@ -1,12 +1,13 @@
-"""PreToolUse guard for Bash, independent of rota settings."""
+"""PreToolUse guards for Bash and apply_patch, independent of rota settings."""
 
 import json
+import posixpath
 import re
 import shlex
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from os.path import basename
+from os.path import basename, realpath
 from typing import Literal
 
 
@@ -61,6 +62,12 @@ _WRAPPER_VALUE_OPTIONS = {
         },
     ),
 }
+APPROVAL_PREFIX = "사용자 승인 필요: "
+_PATCH_FAILURE_OUTPUT = (
+    '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+    '"permissionDecision": "deny", '
+    '"permissionDecisionReason": "패치 훅을 처리할 수 없어 차단합니다."}}'
+)
 _FAILURE_OUTPUT = (
     '{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
     '"permissionDecision": "deny", '
@@ -538,7 +545,9 @@ def _decision_output(decision: Literal["deny", "ask"], reason: str) -> str:
     )
 
 
-def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
+def handle(
+    stdin_text: str, environ: Mapping[str, str], *, agent: str | None = None
+) -> str:
     try:
         payload = json.loads(stdin_text)
         if not isinstance(payload, dict):
@@ -562,3 +571,17 @@ def handle(stdin_text: str, environ: Mapping[str, str]) -> str:
         return _decision_output(verdict.decision, verdict.reason)
     except Exception:
         return _FAILURE_OUTPUT
+
+
+def patch_paths(command: str) -> tuple[str, ...]:
+    """Return the paths an apply_patch patch touches, in order (ValueError if bad)."""
+    raise NotImplementedError
+
+
+def _is_at_or_under(path: str, directory: str) -> bool:
+    raise NotImplementedError
+
+
+def handle_patch(stdin_text: str, environ: Mapping[str, str]) -> str:
+    """Judge one Codex apply_patch call: deny a patch under ~/.rota/secrets."""
+    raise NotImplementedError
