@@ -109,6 +109,7 @@ class Limits:
     """Concurrent run limits."""
 
     total: int = 3
+    lane_b: int = 3
     lane_a: int = 2
 
 
@@ -145,7 +146,9 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     notify_config_obsolete: bool = False
     obsolete_config_keys: tuple[str, ...] = ()
+    codex_path: Path | None = None
     claude_path: Path | None = None
+    mise_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
     disk_fail_gb: int = 2

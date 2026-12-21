@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from rota.config import Config, Target
-from rota.lanes import base, claude
+from rota.lanes import base, claude, codex
 from rota.lanes.base import LaneCommand, LaneError
 from rota.models import Lane
 from rota.taskfile import TaskSpec
@@ -19,6 +19,7 @@ def build_command(
     config: Config,
     environ: Mapping[str, str],
     log_label: str,
+    codex_sandbox: codex.CodexSandbox | None = None,
 ) -> LaneCommand:
     """Build the command of the spec's lane. Lanes other than C are refused."""
     if spec.lane is Lane.C:
