@@ -221,7 +221,7 @@ def test_delete_branch_removes_an_unmerged_task_branch(
 def test_prune_forgets_a_worktree_that_is_gone(
     repo: Path, tmp_path: Path, worktree: Path
 ) -> None:
-    subprocess.run(["rm", "-rf", str(worktree)], check=True)
+    shutil.rmtree(worktree)
     prune_worktrees(repo)
     assert str(worktree) not in git(repo, "worktree", "list")
     delete_branch(repo, BRANCH)
