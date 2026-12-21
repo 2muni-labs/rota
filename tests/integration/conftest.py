@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -399,8 +400,11 @@ class Sandbox:
         lane: str = "C",
     ) -> Path:
         if lane == "B":
-            effort = {"L2": "medium", "L3": "high"}[grade]
-            agent = ['model = "gpt-6.1-sol"', f'effort = "{effort}"']
+            pins = tomllib.loads(
+                (REPO_ROOT / "config" / "pins.toml").read_text(encoding="utf-8")
+            )
+            model = pins["codex"]["default_model"]
+            agent = [f'model = "{model}"', 'effort = "medium"']
         else:
             agent = ['model = "sonnet"']
             if grade == "L3":

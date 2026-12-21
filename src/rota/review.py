@@ -1,18 +1,25 @@
-"""rota review: store a review verdict, validate a triage."""
+"""rota review: run a Codex review, store a review verdict, validate a triage."""
 
 import os
+import shutil
+import signal
 import sqlite3
+import subprocess
 import tempfile
+import time
 import tomllib
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
-from rota import config, gate, gitops, results, store
-from rota.config import Target, TargetPaths
+from rota import config, gate, gitops, proxy, results, runner, store
+from rota.config import Config, Target, TargetPaths
+from rota.lanes import base, codex
 from rota.models import (
+    Effort,
+    Lane,
     Review,
     Reviewer,
     Severity,
@@ -23,9 +30,19 @@ from rota.models import (
 from rota.redact import RedactionError, redact
 
 OVERRIDE_LABEL = "review-overridden"
-# The effort of a Codex explore run.
+# The effort of a Codex cross-review (requirements, chapter 4).
+# The CLI supplies the recorded Codex model.
 REVIEW_EFFORT = "medium"
 OVERRIDE_HEADING = "## Review BLOCK overridden"
+
+
+def codex_review_effort(task: Task) -> str:
+    """Return the Codex review effort for a task.
+
+    Lane B: low->medium, medium->high, high->xhigh, xhigh->high.
+    Lanes C and D, or no effort: REVIEW_EFFORT.
+    """
+    raise NotImplementedError
 
 
 class ReviewFlowError(Exception):
@@ -240,6 +257,7 @@ def save_review(
     target: Target,
     main_ref: str,
     triage_file: Path | None = None,
+    expected_reviewer: Reviewer = Reviewer.CLAUDE_REVIEWER,
 ) -> TaskState:
     """Validate and store a review, and move the task out of reviewing."""
     task = store.get_task(conn, task_id)
@@ -318,3 +336,57 @@ def save_review(
         note="; ".join(notes) or None,
     )
     return next_state
+
+
+class ReviewOutcome(StrEnum):
+    """How a Codex review run ended."""
+
+    SAVED = "saved"
+    INVALID = "invalid"
+    FAILED = "failed"
+    QUOTA = "quota"
+    TIMEOUT = "timeout"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReviewRun:
+    """The result of one Codex review run. It never holds log contents."""
+
+    task_id: str
+    outcome: ReviewOutcome
+    state: TaskState
+    exit_code: int | None
+    log_path: Path
+    output_path: Path
+    diff_path: Path
+    proxy_denials: int
+
+
+def review_prompt(
+    task_id: str, *, spec_path: Path, diff_path: Path, safety_files: Sequence[str]
+) -> str:
+    """Return the English prompt for a Codex review."""
+    raise NotImplementedError
+
+
+def next_review_log(logs: Path, task_id: str) -> Path:
+    """Return logs/review/<id>.<n>.log for the next review, without creating it."""
+    raise NotImplementedError
+
+
+def run_codex_review(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    target: Target,
+    config: Config,
+    paths: TargetPaths,
+    environ: Mapping[str, str],
+    model: str,
+    effort: str,
+    home: Path,
+    rota_home: Path,
+    timeout_sec: int | None = None,
+) -> ReviewRun:
+    """Review an implementation with codex exec and save a valid review."""
+    raise NotImplementedError
