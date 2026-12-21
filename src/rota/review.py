@@ -23,6 +23,8 @@ from rota.models import (
 from rota.redact import RedactionError, redact
 
 OVERRIDE_LABEL = "review-overridden"
+# The effort of a Codex explore run.
+REVIEW_EFFORT = "medium"
 OVERRIDE_HEADING = "## Review BLOCK overridden"
 
 
