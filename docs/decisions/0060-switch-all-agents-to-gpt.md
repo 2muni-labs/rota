@@ -166,6 +166,8 @@ codex-cli 0.178.0으로 잰 결과는 `docs/measurements/codex-main.md`와 `code
   없으면 두 점검을 건너뜁니다(기술 설계 4.13).
 - `rota versions`의 형식은 v1으로 되돌리지 않고 v2에 `codex`를 더합니다. ADR 0052 뒤에 만든 중계기와
   작업공간이 v2를 씁니다.
+- Codex 메인은 첫 프롬프트를 항상 넘겨 엽니다(2026-12-22). 0.178.0에서 SessionStart 훅이 첫 프롬프트와
+  함께 와서, 프롬프트 없이 열면 `main_hooks_missing`이 잘못 걸리기 때문입니다(기술 설계 5.6).
 
 ## 사용자 결정 (2026-12-20 승인)
 
