@@ -158,6 +158,15 @@ codex-cli 0.178.0으로 잰 결과는 `docs/measurements/codex-main.md`와 `code
 - 남은 측정: 대화형 `codex resume <id> "<프롬프트>"`, rota guard 훅에서 `rota resume`이 차단된 원인.
   둘 다 4단계 전에 확인합니다.
 
+## 3단계 보충 (2026-12-21)
+
+- v0.33.0 코드를 그대로 되살리면 `[agents] codex`가 없는 설치에서 `codex_auth`와 `agent_versions`가
+  장애가 되어, 0.41.0이 자동으로 설치된 뒤 레인 C를 포함한 새 배분이 모두 멈춥니다. 3단계의 조건
+  "기본값이 Claude라 동작이 바뀌지 않음"에 맞게, `[main] agent`가 `"claude"`이고 `[agents] codex`가
+  없으면 두 점검을 건너뜁니다(기술 설계 4.13).
+- `rota versions`의 형식은 v1으로 되돌리지 않고 v2에 `codex`를 더합니다. ADR 0052 뒤에 만든 중계기와
+  작업공간이 v2를 씁니다.
+
 ## 사용자 결정 (2026-12-20 승인)
 
 | # | 결정 | 승인한 내용 |

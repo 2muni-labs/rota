@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/2muni-labs/rota/schemas/cli/versions.v2.json",
   "title": "rota versions output",
-  "description": "JSON output of rota versions: installed, baseline, current, previous and latest versions of the agents, rota, tmux and macOS, the selfcheck candidate and the items to measure again. Version 2: version 1 without the codex agent (ADR 0052). Fields may be added within this version and readers must ignore fields they do not know; removing, renaming or changing a field's meaning or format needs version 3 (technical design 4.13).",
+  "description": "JSON output of rota versions: installed, baseline, current, previous and latest versions of the agents, rota, tmux and macOS, the selfcheck candidate and the items to measure again. Version 2: version 1 without the codex agent (ADR 0052); rota 0.41.0 adds codex back as an optional agent (ADR 0060). Fields may be added within this version and readers must ignore fields they do not know; removing, renaming or changing a field's meaning or format needs version 3 (technical design 4.13).",
   "oneOf": [
     {
       "type": "object",
@@ -166,6 +166,192 @@
                     },
                     "opus": {
                       "type": "string"
+                    }
+                  }
+                },
+                "remeasure": {
+                  "type": "object",
+                  "required": [
+                    "blocking",
+                    "warn"
+                  ],
+                  "properties": {
+                    "blocking": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "warn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "commands": {
+                  "type": "object",
+                  "required": [
+                    "apply",
+                    "rollback"
+                  ],
+                  "properties": {
+                    "apply": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "rollback": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "codex": {
+              "type": "object",
+              "required": [
+                "installed",
+                "baseline",
+                "current",
+                "previous",
+                "latest",
+                "latest_checked_at",
+                "behind",
+                "candidate",
+                "models",
+                "remeasure",
+                "commands"
+              ],
+              "properties": {
+                "installed": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "baseline": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "current": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "previous": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "latest": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "latest_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "behind": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "candidate": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "required": [
+                    "version",
+                    "status",
+                    "at",
+                    "checks",
+                    "warnings"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "ready",
+                        "failed",
+                        "not_automated"
+                      ]
+                    },
+                    "at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "checks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "result",
+                          "detail"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "result": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "warnings": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "models": {
+                  "description": "Codex model of the current record, or the pins default_model when the record has none (ADR 0032).",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "required": [
+                    "model",
+                    "source"
+                  ],
+                  "properties": {
+                    "model": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "enum": [
+                        "record",
+                        "default"
+                      ]
                     }
                   }
                 },
