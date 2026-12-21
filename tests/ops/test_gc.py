@@ -1,4 +1,5 @@
 import os
+import shutil
 import sqlite3
 import subprocess
 from collections.abc import Iterator
@@ -548,7 +549,7 @@ def test_a_stale_worktree_record_is_pruned(
 ) -> None:
     add_task(conn, "a", TaskState.RUNNING)
     path = worktree(repo, rota_home, "a")
-    subprocess.run(["rm", "-rf", str(path)], check=True)
+    shutil.rmtree(path)
     assert str(path) in git(repo, "worktree", "list")
     run(conn, rota_home, repo)
     assert str(path) not in git(repo, "worktree", "list")
@@ -772,7 +773,7 @@ def test_a_dry_run_changes_nothing_and_lists_the_same_items(
     files = [touch(path) for path in task_files(rota_home, "a")]
     path = worktree(repo, rota_home, "b")
     stale = worktree(repo, rota_home, "stray")
-    subprocess.run(["rm", "-rf", str(stale)], check=True)
+    shutil.rmtree(stale)
     report = run(conn, rota_home, repo, dry_run=True)
     assert report.dry_run is True
     assert report.removed_files == relative(rota_home, files)
