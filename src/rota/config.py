@@ -109,6 +109,7 @@ class Limits:
     """Concurrent run limits."""
 
     total: int = 3
+    lane_b: int = 3
     lane_a: int = 2
 
 
@@ -145,7 +146,9 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     notify_config_obsolete: bool = False
     obsolete_config_keys: tuple[str, ...] = ()
+    codex_path: Path | None = None
     claude_path: Path | None = None
+    mise_path: Path | None = None
     usage_limit_patterns: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     disk_warn_gb: int = 10
     disk_fail_gb: int = 2
@@ -652,11 +655,12 @@ def load_config(home: Path) -> Config:
         raise ConfigError("Unsupported terminal backend")
     limits_data = _table(data.get("limits", {}), {"total", "lane_b", "lane_a"})
     total = _positive_integer(limits_data.get("total", 3))
-    # The Codex keys of old files are still checked, then ignored (ADR 0052).
-    if "lane_b" in limits_data:
-        _positive_integer(limits_data["lane_b"])
+    lane_b = _positive_integer(limits_data.get("lane_b", min(3, total)))
+    if lane_b > total:
+        raise ConfigError("lane_b exceeds total")
     limits = Limits(
         total=total,
+        lane_b=lane_b,
         lane_a=_positive_integer(limits_data.get("lane_a", 2)),
     )
     # Phone notifications are retired; only an inert table still loads (ADR 0051).
@@ -707,7 +711,7 @@ def load_config(home: Path) -> Config:
         "quota",
         "out of credits",
     )
-    patterns = {"claude": defaults}
+    patterns = {"codex": defaults, "claude": defaults}
     for provider, values in patterns_data.items():
         if not isinstance(values, list) or not values:
             raise ConfigError("Usage patterns must be a nonempty list")
@@ -718,8 +722,7 @@ def load_config(home: Path) -> Config:
                 re.compile(pattern)
             except re.error as exc:
                 raise ConfigError("Invalid usage pattern") from exc
-        if provider == "claude":
-            patterns[provider] = tuple(values)
+        patterns[provider] = tuple(values)
     # Every table named here was checked by _table above.
     obsolete_config_keys = tuple(
         dotted
@@ -734,7 +737,9 @@ def load_config(home: Path) -> Config:
         limits=limits,
         notify_config_obsolete="notify" in data,
         obsolete_config_keys=obsolete_config_keys,
+        codex_path=agent_paths.get("codex"),
         claude_path=agent_paths.get("claude"),
+        mise_path=agent_paths.get("mise"),
         usage_limit_patterns=patterns,
         disk_warn_gb=disk_warn_gb,
         disk_fail_gb=disk_fail_gb,

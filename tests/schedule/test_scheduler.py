@@ -41,7 +41,7 @@ from rota.store import (
 from rota.taskfile import TaskSpec
 
 NOW = datetime(2026, 11, 4, 12, 0, tzinfo=UTC)
-LIMITS = Limits(total=2)
+LIMITS = Limits(total=3, lane_b=2)
 TTL = 10
 TARGET = "sample"
 THREADS = 8
@@ -67,7 +67,7 @@ def add_task(
     task_id: str,
     state: TaskState = TaskState.PREPARED,
     *,
-    lane: Lane = Lane.C,
+    lane: Lane = Lane.B,
     depends_on: tuple[str, ...] = (),
     created_at: str = "2026-11-04T00:00:00+00:00",
     target: str = TARGET,
@@ -260,27 +260,26 @@ def test_free_task_is_reserved_with_locks_and_an_expiry(
     assert event_count(conn, "a") == 1
 
 
-def test_the_total_limit_queues_with_locks(conn: sqlite3.Connection) -> None:
+def test_lane_b_limit_queues_with_locks(conn: sqlite3.Connection) -> None:
     for name in ("a", "b", "c"):
         add_task(conn, name)
     reserve(conn, "a", ("a/**",))
     reserve(conn, "b", ("b/**",))
     decision = reserve(conn, "c", ("c/**",))
-    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:total",))
+    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:B",))
     assert holders(conn) == {"a", "b", "c"}
     task = get_task(conn, "c")
     assert task is not None
     assert task.slot_expires_at is None
 
 
-def test_lane_b_has_no_limit_of_its_own(conn: sqlite3.Connection) -> None:
-    # A lane B task can only be an old record (ADR 0052); only total counts it.
-    limits = Limits(total=3)
-    for name in ("a", "b", "c"):
-        add_task(conn, name, lane=Lane.B)
-    for name in ("a", "b", "c"):
-        decision = reserve(conn, name, (f"{name}/**",), limits=limits)
-        assert decision.state is TaskState.RESERVED
+def test_lane_c_is_not_limited_by_lane_b(conn: sqlite3.Connection) -> None:
+    add_task(conn, "a")
+    add_task(conn, "b")
+    add_task(conn, "c", lane=Lane.C)
+    reserve(conn, "a", ("a/**",))
+    reserve(conn, "b", ("b/**",))
+    assert reserve(conn, "c", ("c/**",)).state is TaskState.RESERVED
 
 
 def test_total_limit_counts_every_lane(conn: sqlite3.Connection) -> None:
@@ -289,24 +288,22 @@ def test_total_limit_counts_every_lane(conn: sqlite3.Connection) -> None:
     add_task(conn, "d1", lane=Lane.D)
     add_task(conn, "c3", lane=Lane.C)
     add_task(conn, "b1")
-    limits = Limits(total=3)
     for name in ("c1", "c2", "d1"):
-        decision = reserve(conn, name, (f"{name}/**",), limits=limits)
-        assert decision.state is TaskState.RESERVED
-    assert reserve(conn, "c3", ("c3/**",), limits=limits) == Decision(
+        assert reserve(conn, name, (f"{name}/**",)).state is TaskState.RESERVED
+    assert reserve(conn, "c3", ("c3/**",)) == Decision(
         state=TaskState.QUEUED, waiting_for=("slot:total",)
     )
-    assert reserve(conn, "b1", ("b1/**",), limits=limits).waiting_for == ("slot:total",)
+    assert reserve(conn, "b1", ("b1/**",)).waiting_for == ("slot:total",)
 
 
-def test_a_full_total_never_reports_a_lane_b_slot(conn: sqlite3.Connection) -> None:
+def test_both_limits_are_reported(conn: sqlite3.Connection) -> None:
     for name in ("a", "b", "c"):
-        add_task(conn, name, lane=Lane.B)
-    limits = Limits(total=2)
+        add_task(conn, name)
+    limits = Limits(total=2, lane_b=2)
     reserve(conn, "a", ("a/**",), limits=limits)
     reserve(conn, "b", ("b/**",), limits=limits)
     decision = reserve(conn, "c", ("c/**",), limits=limits)
-    assert decision.waiting_for == ("slot:total",)
+    assert decision.waiting_for == ("slot:total", "slot:B")
 
 
 def test_running_tasks_hold_slots_but_finished_ones_do_not(
@@ -317,7 +314,7 @@ def test_running_tasks_hold_slots_but_finished_ones_do_not(
     for state in (TaskState.JUDGING, TaskState.READY, TaskState.PR_OPEN):
         add_task(conn, state.value, state)
     add_task(conn, "new")
-    assert reserve(conn, "new").waiting_for == ("slot:total",)
+    assert reserve(conn, "new").waiting_for == ("slot:B",)
     transition(conn, "running", TaskState.RUNNING, TaskState.JUDGING, actor="test")
     assert reserve(conn, "new", expected=TaskState.QUEUED).state is TaskState.RESERVED
 
@@ -326,7 +323,7 @@ def test_slots_are_shared_across_targets(conn: sqlite3.Connection) -> None:
     add_task(conn, "a", TaskState.RUNNING, target="one")
     add_task(conn, "b", TaskState.RUNNING, target="two")
     add_task(conn, "c")
-    assert reserve(conn, "c").waiting_for == ("slot:total",)
+    assert reserve(conn, "c").waiting_for == ("slot:B",)
 
 
 def test_locks_conflict_only_within_a_target(conn: sqlite3.Connection) -> None:
@@ -397,7 +394,7 @@ def test_tasks_coming_back_without_a_slot_are_queued(conn: sqlite3.Connection) -
     add_task(conn, "b", TaskState.RUNNING)
     add_task(conn, "c", TaskState.RUNNING)
     decision = reserve(conn, "a", expected=TaskState.JUDGING)
-    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:total",))
+    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:B",))
     assert state_of(conn, "a") is TaskState.QUEUED
     assert holders(conn) == {"a"}
 
@@ -509,7 +506,7 @@ def test_a_queued_task_takes_locks_when_its_dependency_is_met_but_no_slot(
     add_task(conn, "x", TaskState.RUNNING)
     add_task(conn, "y", TaskState.RUNNING)
     decision = reserve(conn, "b", expected=TaskState.QUEUED)
-    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:total",))
+    assert decision == Decision(state=TaskState.QUEUED, waiting_for=("slot:B",))
     assert holders(conn) == {"b"}
 
 
@@ -790,7 +787,7 @@ def make_spec(task_id: str = "a", **overrides: object) -> TaskSpec:
         "title": "Add the feature",
         "target": TARGET,
         "grade": Grade.L2,
-        "lane": Lane.C,
+        "lane": Lane.B,
         "model": "m",
         "timeout_min": 45,
         "modify": ("src/**",),
@@ -982,7 +979,7 @@ def test_dispatch_queues_with_the_test_commit_recorded(
     base = git(repo, "rev-parse", "HEAD")
     first = commit(repo, "test.txt")
     add_task(conn, "a", worktree=str(repo), base_sha=base)
-    assert run_dispatch(conn, make_spec()).waiting_for == ("slot:total",)
+    assert run_dispatch(conn, make_spec()).waiting_for == ("slot:B",)
     task = get_task(conn, "a")
     assert task is not None
     assert task.test_sha == first
@@ -1039,9 +1036,9 @@ def test_concurrent_dispatches_never_exceed_the_lane_limit(
         add_task(conn, f"t{index}")
     decisions = run_in_threads(lambda c, i: reserve(c, f"t{i}", (f"p{i}/**",)), db_path)
     reserved = [d for d in decisions if d.state is TaskState.RESERVED]
-    assert len(reserved) == LIMITS.total
+    assert len(reserved) == LIMITS.lane_b
     rows = conn.execute("SELECT COUNT(*) FROM tasks WHERE state = 'reserved'")
-    assert rows.fetchone()[0] == LIMITS.total
+    assert rows.fetchone()[0] == LIMITS.lane_b
 
 
 @pytest.mark.parametrize("round_number", range(3))
@@ -1073,8 +1070,8 @@ def test_concurrent_next_calls_reserve_each_task_once(
         db_path,
     )
     reserved = [task_id for result in results for task_id in result]
-    assert len(reserved) == LIMITS.total
-    assert len(set(reserved)) == LIMITS.total
+    assert len(reserved) == LIMITS.lane_b
+    assert len(set(reserved)) == LIMITS.lane_b
 
 
 # Conventions
@@ -1403,7 +1400,7 @@ def test_a_paused_task_without_a_slot_lists_both_reasons(
     add_task(conn, "o", TaskState.RUNNING)
     add_task(conn, "a")
     pause(conn, "disk")
-    decision = reserve(conn, "a", limits=Limits(total=1))
+    decision = reserve(conn, "a", limits=Limits(total=1, lane_b=2))
     assert decision == Decision(
         state=TaskState.QUEUED, waiting_for=("slot:total", "paused:disk")
     )
@@ -1562,7 +1559,7 @@ def test_no_reservation_is_made_when_a_pause_races_with_reservations(
     setup.close()
     barrier = threading.Barrier(2)
     decisions: list[tuple[str, Decision]] = []
-    roomy = Limits(total=1000)
+    roomy = Limits(total=1000, lane_b=1000)
 
     def judge_all_tasks() -> None:
         conn = connect(db_path)
