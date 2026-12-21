@@ -224,6 +224,8 @@ def test_relay_run_takes_the_agent_paths_from_its_arguments(
     assert [(c["claude_path"], c["tmux_path"]) for c in calls] == [
         (Path("/opt/claude/bin/claude"), Path("/opt/local/bin/tmux"))
     ]
+    # The relay profile allows no codex binary, so its installed version is unknown.
+    assert [c["codex_path"] for c in calls] == [None]
 
 
 def test_relay_run_without_agent_paths_looks_nothing_up(

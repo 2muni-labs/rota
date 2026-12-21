@@ -15,6 +15,7 @@ from rota.versions import VersionsError
 HUB_SOURCE = Path(__file__).resolve().parents[2]
 PINS = tomllib.loads((HUB_SOURCE / "config" / "pins.toml").read_text("utf-8"))
 CLAUDE = Path("/opt/agents/claude")
+CODEX = Path("/opt/agents/codex")
 TMUX = Path("/opt/homebrew/bin/tmux")
 
 
@@ -44,6 +45,7 @@ class FakeRun:
 def standard_answers(hub: Path) -> dict[tuple[str, ...], object]:
     return {
         (str(CLAUDE), "--version"): done("2.1.330 (Claude Code)\n"),
+        (str(CODEX), "--version"): done("codex-cli 0.171.0\n"),
         (str(TMUX), "-V"): done("tmux 3.8\n"),
         (versions.SW_VERS, "-productVersion"): done("15.8.3\n"),
         (versions.GIT, "-C"): done("v0.23.0\nv0.24.0\nv0.9.1\n"),
@@ -97,12 +99,15 @@ def write_agents(rota_home: Path, agents: dict[str, object]) -> None:
     )
 
 
-def write_latest(rota_home: Path, claude: str | None) -> None:
+def write_latest(rota_home: Path, claude: str | None, codex: str | None) -> None:
     latest.write_record(
         latest.latest_path(rota_home),
         LatestRecord(
             "2026-11-25T00:00:00+00:00",
-            {"claude": AgentLatest(claude, None if claude else "http")},
+            {
+                "claude": AgentLatest(claude, None if claude else "http"),
+                "codex": AgentLatest(codex, None if codex else "fetch"),
+            },
         ),
     )
 
@@ -114,7 +119,7 @@ def test_constants_follow_the_design() -> None:
     assert versions.VERSION_TIMEOUT_SEC == 10
     assert versions.SW_VERS == "/usr/bin/sw_vers"
     assert versions.GIT == "/usr/bin/git"
-    assert versions.AGENTS == ("claude",)
+    assert versions.AGENTS == ("claude", "codex")
     assert versions.TOOLS == ("tmux", "macos")
     assert versions.TAG_PATTERN == r"v([0-9]+\.[0-9]+\.[0-9]+)"
 
@@ -168,6 +173,7 @@ def test_missing_pins_raise(tmp_path: Path) -> None:
             "2.1.330 (Claude Code)\n",
             "2.1.330",
         ),
+        ("codex", CODEX, [str(CODEX), "--version"], "codex-cli 0.171.0\n", "0.171.0"),
         ("tmux", TMUX, [str(TMUX), "-V"], "tmux 3.8\n", "3.8"),
         ("macos", None, ["/usr/bin/sw_vers", "-productVersion"], "15.8.3\n", "15.8.3"),
     ],
@@ -180,7 +186,7 @@ def test_installed_versions_follow_the_measured_output(
     assert run.calls == [(argv, 10)]
 
 
-@pytest.mark.parametrize("name", ["claude", "tmux"])
+@pytest.mark.parametrize("name", ["claude", "codex", "tmux"])
 def test_no_configured_binary_is_unknown_without_running(name: str) -> None:
     run = FakeRun({})
     assert versions.installed_version(name, None, run=run) is None
@@ -194,11 +200,14 @@ def test_no_configured_binary_is_unknown_without_running(name: str) -> None:
         ("claude", CLAUDE, done("")),
         ("claude", CLAUDE, done("Claude Code 2.1.330\n")),
         ("claude", CLAUDE, done("2.1.330-beta (Claude Code)\n")),
+        ("codex", CODEX, done("0.171.0\n")),
+        ("codex", CODEX, done("codex-cli 0.171.0 extra\n")),
+        ("codex", CODEX, done("codex 0.171.0\n")),
         ("tmux", TMUX, done("tmux next-3.9\n")),
         ("tmux", TMUX, done("3.8\n")),
         ("macos", None, done("15.8.3 beta\n")),
         ("claude", CLAUDE, OSError("gone")),
-        ("claude", CLAUDE, subprocess.TimeoutExpired("claude", 10)),
+        ("codex", CODEX, subprocess.TimeoutExpired("codex", 10)),
         ("macos", None, subprocess.TimeoutExpired("sw_vers", 10)),
     ],
 )
@@ -206,7 +215,9 @@ def test_failures_and_unexpected_output_are_unknown(
     name: str, binary: Path | None, answer: object
 ) -> None:
     argv0 = str(binary) if binary is not None else versions.SW_VERS
-    flag = {"claude": "--version", "tmux": "-V"}.get(name, "-productVersion")
+    flag = {"claude": "--version", "codex": "--version", "tmux": "-V"}.get(
+        name, "-productVersion"
+    )
     run = FakeRun({(argv0, flag): answer})
     assert versions.installed_version(name, binary, run=run) is None
 
@@ -298,6 +309,7 @@ def record_of(claude: str | None) -> LatestRecord:
         "2026-11-25T00:00:00+00:00",
         {
             "claude": AgentLatest(claude, None if claude else "format"),
+            "codex": AgentLatest(None, "http"),
         },
     )
 
@@ -406,12 +418,30 @@ def test_the_candidate_never_shows_paths_or_hashes() -> None:
     }
 
 
+def test_codex_commands_name_codex() -> None:
+    result = versions.agent_report(
+        "codex",
+        installed=None,
+        baseline="0.160.0",
+        blocking=(),
+        warn=(),
+        state={"previous": entry("0.160.0"), "candidate": candidate()},
+        record=None,
+    )
+    assert result["commands"] == {
+        "apply": "rota selfcheck --apply codex",
+        "rollback": "rota selfcheck --rollback codex",
+    }
+    assert result["remeasure"] == {"blocking": [], "warn": []}
+
+
 # build_report
 
 
 def build(rota_home: Path, hub: Path, run: FakeRun, **paths: Path | None) -> dict:
     values: dict[str, Path | None] = {
         "claude_path": CLAUDE,
+        "codex_path": CODEX,
         "tmux_path": TMUX,
     }
     values.update(paths)
@@ -428,12 +458,10 @@ def test_build_report_combines_every_source(rota_home: Path, hub: Path) -> None:
             "codex": {"current": entry("0.171.0"), "previous": entry("0.160.0")},
         },
     )
-    write_latest(rota_home, "2.1.331")
+    write_latest(rota_home, "2.1.331", None)
     result = build(rota_home, hub, FakeRun(standard_answers(hub)))
     assert list(result) == ["agents", "rota", "tools"]
-    # A codex entry an older rota left in agents.json is not reported (ADR 0052).
-    assert list(result["agents"]) == ["claude"]
-    claude = result["agents"]["claude"]
+    claude, codex = result["agents"]["claude"], result["agents"]["codex"]
     assert claude["installed"] == "2.1.330"
     assert claude["baseline"] == PINS["claude"]["version"]
     assert claude["behind"] is True
@@ -442,6 +470,13 @@ def test_build_report_combines_every_source(rota_home: Path, hub: Path) -> None:
         "warn": PINS["claude"]["warn"],
     }
     assert claude["commands"]["apply"] == "rota selfcheck --apply claude"
+    assert codex["installed"] == "0.171.0"
+    assert codex["baseline"] == PINS["codex"]["version"]
+    assert (codex["latest"], codex["behind"]) == (None, None)
+    assert codex["previous"] == "0.160.0"
+    assert codex["remeasure"]["blocking"] == [
+        item["id"] for item in PINS["codex"]["blocking"]
+    ]
     assert result["rota"] == {"installed": "0.24.0", "latest": "0.24.0"}
     tmux_baseline = PINS["tmux"]["version"]
     macos_baseline = PINS["macos"]["version"]
@@ -470,7 +505,7 @@ def test_unknown_installed_tools_leave_differs_null(rota_home: Path, hub: Path) 
 
 def test_missing_paths_are_not_run(rota_home: Path, hub: Path) -> None:
     run = FakeRun(standard_answers(hub))
-    build(rota_home, hub, run, claude_path=None, tmux_path=None)
+    build(rota_home, hub, run, claude_path=None, codex_path=None, tmux_path=None)
     assert sorted(call[0][0] for call in run.calls) == [
         versions.GIT,
         versions.SW_VERS,
@@ -482,13 +517,14 @@ def test_an_unreadable_agents_state_leaves_records_null(
 ) -> None:
     selfcheck.agents_state_path(rota_home).write_text("{bad", encoding="utf-8")
     result = build(rota_home, hub, FakeRun(standard_answers(hub)))
-    item = result["agents"]["claude"]
-    assert (item["current"], item["previous"], item["candidate"]) == (
-        None,
-        None,
-        None,
-    )
-    assert item["installed"] is not None
+    for agent in ("claude", "codex"):
+        item = result["agents"][agent]
+        assert (item["current"], item["previous"], item["candidate"]) == (
+            None,
+            None,
+            None,
+        )
+        assert item["installed"] is not None
 
 
 def test_an_unreadable_latest_record_leaves_latest_null(
@@ -505,7 +541,7 @@ def test_an_unreadable_latest_record_leaves_latest_null(
     )
 
 
-@pytest.mark.parametrize("table", ["claude", "tmux"])
+@pytest.mark.parametrize("table", ["claude", "codex", "tmux"])
 def test_bad_pins_raise_versions_error(rota_home: Path, hub: Path, table: str) -> None:
     pins = hub / "config" / "pins.toml"
     pins.write_text(
@@ -518,7 +554,7 @@ def test_bad_pins_raise_versions_error(rota_home: Path, hub: Path, table: str) -
 
 def test_build_report_writes_nothing(rota_home: Path, hub: Path) -> None:
     write_agents(rota_home, {"claude": {"current": entry("2.1.330")}})
-    write_latest(rota_home, "2.1.330")
+    write_latest(rota_home, "2.1.330", "0.171.0")
     before = {p: p.read_bytes() for p in rota_home.rglob("*") if p.is_file()}
     build(rota_home, hub, FakeRun(standard_answers(hub)))
     after = {p: p.read_bytes() for p in rota_home.rglob("*") if p.is_file()}
@@ -535,6 +571,7 @@ def test_build_report_runs_the_given_git_for_the_latest_tag(
         rota_home=rota_home,
         hub=hub,
         claude_path=CLAUDE,
+        codex_path=CODEX,
         tmux_path=TMUX,
         rota_version="0.24.0",
         run=run,
@@ -543,13 +580,3 @@ def test_build_report_runs_the_given_git_for_the_latest_tag(
     assert result["rota"] == {"installed": "0.24.0", "latest": "0.24.0"}
     assert [argv[0] for argv, _ in run.calls if "tag" in argv] == [DEV_GIT]
     assert all(argv[0] != versions.GIT for argv, _ in run.calls)
-
-
-def test_pins_without_a_codex_table_build(rota_home: Path, hub: Path) -> None:
-    pins = hub / "config" / "pins.toml"
-    pins.write_text(
-        pins.read_text("utf-8").replace("[codex]", "[codex_moved]"),
-        encoding="utf-8",
-    )
-    result = build(rota_home, hub, FakeRun(standard_answers(hub)))
-    assert result["agents"]["claude"]["installed"] == "2.1.330"
