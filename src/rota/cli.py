@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rota import (
+    bg,
     config,
     credentials,
     doctor,
@@ -206,6 +207,8 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--merged", action="store_true")
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
+    commands.add_parser("bg").add_argument("argv", nargs=argparse.REMAINDER)
+    commands.add_parser("daily")
     commands.add_parser("next")
     commands.add_parser("status").add_argument("--human", action="store_true")
     watch_parser = commands.add_parser("watch")
@@ -610,6 +613,44 @@ def _upgrade(
     return upgrade.EXIT_CODES[report.outcome], {
         "ok": report.outcome != upgrade.UpgradeOutcome.FAILED,
         **asdict(report),
+    }
+
+
+def _bg(argv: list[str]) -> tuple[int, dict[str, object]]:
+    target = os.environ.get("ROTA_TARGET")
+    if not target:
+        return 64, {
+            "ok": False,
+            "error": "no_target",
+            "message": "ROTA_TARGET이 설정되지 않았습니다.",
+        }
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    rota_home, _ = _environment("bg")
+    try:
+        bg_id, out_path = bg.launch(
+            argv, target=target, rota_home=rota_home, environ=os.environ
+        )
+    except bg.BgNotAllowedError as exc:
+        return 64, {"ok": False, "error": "bg_not_allowed", "message": str(exc)}
+    return 0, {"bg_id": bg_id, "out_path": str(out_path)}
+
+
+def _daily() -> tuple[int, dict[str, object]]:
+    rota_home, hub = _environment("daily", require_hub=True)
+    assert hub is not None
+    main_agent = config.load_config(rota_home).main_agent
+    targets = config.load_targets(hub / "targets.toml")
+    now = bg._now()
+    queued, existing = bg.queue_daily(
+        rota_home, targets=list(targets), main_agent=main_agent, now=now
+    )
+    return 0, {
+        "ok": True,
+        "date": bg.kst_date(now),
+        "main_agent": main_agent,
+        "queued": list(queued),
+        "existing": list(existing),
     }
 
 
@@ -1241,6 +1282,10 @@ def _execute(
         return _upgrade(args, secrets)
     if args.command == "handoff":
         return _handoff_done()
+    if args.command == "bg":
+        return _bg(args.argv)
+    if args.command == "daily":
+        return _daily()
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
     if args.command == "explore":

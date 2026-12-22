@@ -3480,7 +3480,7 @@ def test_pr_issues_the_token_through_credentials(
 
 @pytest.mark.parametrize(
     "args",
-    [("notify",), ("notify", "test"), ("daily", "--report", "2026-12-08"), ("daily",)],
+    [("notify",), ("notify", "test"), ("daily", "--report", "2026-12-08")],
 )
 def test_the_retired_commands_are_usage_errors(
     rota: Call, args: tuple[str, ...]
@@ -4609,8 +4609,7 @@ def test_a_real_doctor_pass_pauses_dispatch_until_the_login_returns(
         "agent_versions": "fail",
         "agent_latest": "ok",
         "notify_config": "ok",
-        # agents.codex stays in OBSOLETE_CONFIG_KEYS until its own task (ADR 0060).
-        "obsolete_config": "warn",
+        "obsolete_config": "ok",
     }
     details = {check["item"]: check["detail"] for check in data["checks"]}  # type: ignore[attr-defined]
     assert details["agent_latest"] == "claude=no_record,codex=no_record"

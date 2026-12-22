@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -850,6 +850,97 @@ def record_main_event(
             (actor, note, at, kind, session_id, target),
         )
         return cursor.lastrowid
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Notice:
+    """One row of the notices table (technical design 5.6)."""
+
+    id: int
+    target: str
+    text: str
+    bg_id: int | None
+    exit_code: int | None
+    out_path: str | None
+    created_at: str
+    delivered_at: str | None
+
+
+def insert_notice(
+    conn: sqlite3.Connection,
+    *,
+    target: str,
+    text: str,
+    created_at: str,
+    bg_id: int | None = None,
+    exit_code: int | None = None,
+    out_path: str | None = None,
+) -> int:
+    """Queue one notice and return its id."""
+    with transaction(conn):
+        cursor = conn.execute(
+            """INSERT INTO notices
+            (target, text, bg_id, exit_code, out_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)""",
+            (target, text, bg_id, exit_code, out_path, created_at),
+        )
+        return cursor.lastrowid
+
+
+def pending_notices(conn: sqlite3.Connection, *, target: str) -> tuple[Notice, ...]:
+    """Return the target's undelivered notices in id order."""
+    rows = conn.execute(
+        """SELECT id, target, text, bg_id, exit_code, out_path, created_at, delivered_at
+        FROM notices WHERE target = ? AND delivered_at IS NULL ORDER BY id""",
+        (target,),
+    )
+    return tuple(
+        Notice(
+            id=row[0],
+            target=row[1],
+            text=row[2],
+            bg_id=row[3],
+            exit_code=row[4],
+            out_path=row[5],
+            created_at=row[6],
+            delivered_at=row[7],
+        )
+        for row in rows
+    )
+
+
+def mark_delivered(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) -> int:
+    """Set the delivery time of undelivered notices and return how many changed."""
+    with transaction(conn):
+        cursor = conn.executemany(
+            "UPDATE notices SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+            ((at, notice_id) for notice_id in ids),
+        )
+        return cursor.rowcount
+
+
+def main_session_id(conn: sqlite3.Connection, *, target: str) -> str | None:
+    """Return the session id of the target's last session_start event."""
+    row = conn.execute(
+        "SELECT session_id FROM events WHERE target = ? AND kind = 'session_start' "
+        "ORDER BY id DESC LIMIT 1",
+        (target,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def insert_daily_notice(
+    conn: sqlite3.Connection, *, target: str, text: str, created_at: str
+) -> int | None:
+    """Insert a daily notice unless the target already has one with this text."""
+    with transaction(conn):
+        existing = conn.execute(
+            "SELECT 1 FROM notices WHERE target = ? AND text = ? LIMIT 1",
+            (target, text),
+        ).fetchone()
+        if existing is not None:
+            return None
+        return insert_notice(conn, target=target, text=text, created_at=created_at)
 
 
 def max_event_id(conn: sqlite3.Connection) -> int:

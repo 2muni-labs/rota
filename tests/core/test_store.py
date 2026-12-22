@@ -1971,3 +1971,141 @@ def _session_start(conn: sqlite3.Connection, target: str, sid: str | None) -> in
 
 
 # insert_daily_notice (m-daily-launchd)
+
+
+# Notices (technical design 5.6)
+
+
+def notice(conn: sqlite3.Connection, target: str = "a", n: int = 1) -> int:
+    return store.insert_notice(
+        conn,
+        target=target,
+        text=f"[rota-notice] bg {n} run t 종료, 출력: /x/{n}.out",
+        created_at=f"2026-12-07T00:00:0{n}+00:00",
+        bg_id=n,
+        exit_code=0,
+        out_path=f"/x/{n}.out",
+    )
+
+
+def test_insert_and_pending_notices(conn: sqlite3.Connection) -> None:
+    first = notice(conn, n=1)
+    second = notice(conn, n=2)
+    notice(conn, target="b", n=3)
+    daily = store.insert_notice(
+        conn,
+        target="a",
+        text="[rota-notice] daily",
+        created_at="2026-12-07T08:57:00+09:00",
+    )
+    pending = store.pending_notices(conn, target="a")
+    assert [item.id for item in pending] == [first, second, daily]
+    assert pending[0] == store.Notice(
+        id=first,
+        target="a",
+        text="[rota-notice] bg 1 run t 종료, 출력: /x/1.out",
+        bg_id=1,
+        exit_code=0,
+        out_path="/x/1.out",
+        created_at="2026-12-07T00:00:01+00:00",
+        delivered_at=None,
+    )
+    assert (pending[2].bg_id, pending[2].exit_code, pending[2].out_path) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_insert_daily_notice_writes_one_row_per_target_and_text(
+    conn: sqlite3.Connection,
+) -> None:
+    first = store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t0")
+    assert isinstance(first, int)
+    assert (
+        store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t1")
+        is None
+    )
+    other = store.insert_daily_notice(conn, target="b", text="daily 1", created_at="t0")
+    later = store.insert_daily_notice(conn, target="a", text="daily 2", created_at="t0")
+    assert isinstance(other, int) and isinstance(later, int)
+    [row] = [n for n in store.pending_notices(conn, target="a") if n.id == first]
+    assert (row.text, row.bg_id, row.exit_code, row.out_path, row.created_at) == (
+        "daily 1",
+        None,
+        None,
+        None,
+        "t0",
+    )
+
+
+def test_a_delivered_daily_notice_still_counts(conn: sqlite3.Connection) -> None:
+    store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t0")
+    ids = [item.id for item in store.pending_notices(conn, target="a")]
+    store.mark_delivered(conn, ids=ids, at="t1")
+    assert (
+        store.insert_daily_notice(conn, target="a", text="daily 1", created_at="t2")
+        is None
+    )
+    assert store.pending_notices(conn, target="a") == ()
+
+
+def test_concurrent_daily_inserts_write_one_row(db_path: Path) -> None:
+    connect(db_path).close()
+    results: list[int | None] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(6)
+
+    def work() -> None:
+        own = connect(db_path)
+        try:
+            barrier.wait()
+            value = store.insert_daily_notice(
+                own, target="a", text="daily 1", created_at="t0"
+            )
+        finally:
+            own.close()
+        with lock:
+            results.append(value)
+
+    threads = [threading.Thread(target=work) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(results) == 6
+    assert sum(1 for value in results if value is not None) == 1
+    check = connect(db_path)
+    try:
+        assert len(store.pending_notices(check, target="a")) == 1
+    finally:
+        check.close()
+
+
+def test_mark_delivered_changes_only_undelivered_rows(conn: sqlite3.Connection) -> None:
+    first, second, third = notice(conn, n=1), notice(conn, n=2), notice(conn, n=3)
+    assert store.mark_delivered(conn, ids=[first], at="t1") == 1
+    assert store.mark_delivered(conn, ids=[first, second], at="t2") == 1
+    assert [item.id for item in store.pending_notices(conn, target="a")] == [third]
+    rows = conn.execute("SELECT id, delivered_at FROM notices ORDER BY id").fetchall()
+    assert rows == [(first, "t1"), (second, "t2"), (third, None)]
+
+
+def test_main_session_id_is_the_targets_last_session_start(
+    conn: sqlite3.Connection,
+) -> None:
+    assert store.main_session_id(conn, target="a") is None
+    for target, kind, session in (
+        ("a", "session_start", "s1"),
+        ("a", "session_start", "s2"),
+        ("b", "session_start", "s3"),
+    ):
+        store.record_main_event(
+            conn, kind=kind, target=target, actor="hook", at="t", session_id=session
+        )
+    assert store.main_session_id(conn, target="a") == "s2"
+    assert store.main_session_id(conn, target="b") == "s3"
+    store.record_main_event(
+        conn, kind="session_start", target="a", actor="hook", at="t", session_id=None
+    )
+    assert store.main_session_id(conn, target="a") is None
