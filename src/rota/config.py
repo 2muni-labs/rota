@@ -119,15 +119,9 @@ class Limits:
     lane_a: int = 2
 
 
-# Settings removed by ADR 0052, in the order rota doctor reports them.
-OBSOLETE_CONFIG_KEYS: tuple[str, ...] = (
-    "agents.codex",
-    "agents.mise",
-    "limits.lane_b",
-    "usage_limit_patterns.codex",
-    "main.agent",
-    "merge.mode",
-)
+# Removed settings, in the order rota doctor reports them. ADR 0060 brought back
+# every key that ADR 0052 removed.
+OBSOLETE_CONFIG_KEYS: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

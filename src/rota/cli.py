@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rota import (
+    bg,
     config,
     credentials,
     doctor,
@@ -616,11 +617,41 @@ def _upgrade(
 
 
 def _bg(argv: list[str]) -> tuple[int, dict[str, object]]:
-    raise NotImplementedError
+    target = os.environ.get("ROTA_TARGET")
+    if not target:
+        return 64, {
+            "ok": False,
+            "error": "no_target",
+            "message": "ROTA_TARGET이 설정되지 않았습니다.",
+        }
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    rota_home, _ = _environment("bg")
+    try:
+        bg_id, out_path = bg.launch(
+            argv, target=target, rota_home=rota_home, environ=os.environ
+        )
+    except bg.BgNotAllowedError as exc:
+        return 64, {"ok": False, "error": "bg_not_allowed", "message": str(exc)}
+    return 0, {"bg_id": bg_id, "out_path": str(out_path)}
 
 
 def _daily() -> tuple[int, dict[str, object]]:
-    raise NotImplementedError
+    rota_home, hub = _environment("daily", require_hub=True)
+    assert hub is not None
+    main_agent = config.load_config(rota_home).main_agent
+    targets = config.load_targets(hub / "targets.toml")
+    now = bg._now()
+    queued, existing = bg.queue_daily(
+        rota_home, targets=list(targets), main_agent=main_agent, now=now
+    )
+    return 0, {
+        "ok": True,
+        "date": bg.kst_date(now),
+        "main_agent": main_agent,
+        "queued": list(queued),
+        "existing": list(existing),
+    }
 
 
 def _handoff_done() -> tuple[int, dict[str, object]]:

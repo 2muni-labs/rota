@@ -877,29 +877,70 @@ def insert_notice(
     out_path: str | None = None,
 ) -> int:
     """Queue one notice and return its id."""
-    raise NotImplementedError
+    with transaction(conn):
+        cursor = conn.execute(
+            """INSERT INTO notices
+            (target, text, bg_id, exit_code, out_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)""",
+            (target, text, bg_id, exit_code, out_path, created_at),
+        )
+        return cursor.lastrowid
 
 
 def pending_notices(conn: sqlite3.Connection, *, target: str) -> tuple[Notice, ...]:
     """Return the target's undelivered notices in id order."""
-    raise NotImplementedError
+    rows = conn.execute(
+        """SELECT id, target, text, bg_id, exit_code, out_path, created_at, delivered_at
+        FROM notices WHERE target = ? AND delivered_at IS NULL ORDER BY id""",
+        (target,),
+    )
+    return tuple(
+        Notice(
+            id=row[0],
+            target=row[1],
+            text=row[2],
+            bg_id=row[3],
+            exit_code=row[4],
+            out_path=row[5],
+            created_at=row[6],
+            delivered_at=row[7],
+        )
+        for row in rows
+    )
 
 
 def mark_delivered(conn: sqlite3.Connection, *, ids: Sequence[int], at: str) -> int:
     """Set the delivery time of undelivered notices and return how many changed."""
-    raise NotImplementedError
+    with transaction(conn):
+        cursor = conn.executemany(
+            "UPDATE notices SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+            ((at, notice_id) for notice_id in ids),
+        )
+        return cursor.rowcount
 
 
 def main_session_id(conn: sqlite3.Connection, *, target: str) -> str | None:
     """Return the session id of the target's last session_start event."""
-    raise NotImplementedError
+    row = conn.execute(
+        "SELECT session_id FROM events WHERE target = ? AND kind = 'session_start' "
+        "ORDER BY id DESC LIMIT 1",
+        (target,),
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def insert_daily_notice(
     conn: sqlite3.Connection, *, target: str, text: str, created_at: str
 ) -> int | None:
     """Insert a daily notice unless the target already has one with this text."""
-    raise NotImplementedError
+    with transaction(conn):
+        existing = conn.execute(
+            "SELECT 1 FROM notices WHERE target = ? AND text = ? LIMIT 1",
+            (target, text),
+        ).fetchone()
+        if existing is not None:
+            return None
+        return insert_notice(conn, target=target, text=text, created_at=created_at)
 
 
 def max_event_id(conn: sqlite3.Connection) -> int:

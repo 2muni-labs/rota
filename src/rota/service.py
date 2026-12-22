@@ -19,6 +19,7 @@ LABELS: Final = (
     "rota.fulltest",
     "rota.upgrade",
     "rota.resume",
+    "rota.daily",
     "rota.relay",
     "rota.workspace",
 )
@@ -97,6 +98,9 @@ def agent_plist(
             arguments = [str(rota), "upgrade", "--resume-only"]
             schedule = {"StartInterval": 60}
             uv = None
+        case "rota.daily":
+            arguments = [str(rota), "daily"]
+            schedule = {"StartCalendarInterval": {"Hour": 8, "Minute": 57}}
         case "rota.relay":
             arguments = [str(rota), "relay", "serve"]
             schedule = {"RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}}
