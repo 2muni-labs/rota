@@ -129,13 +129,14 @@ def test_codex_specs_take_any_well_formed_model(model: str, lane: str) -> None:
 
 @pytest.mark.parametrize(
     ("grade", "effort"),
-    [("L1", "medium"), ("L2", "low"), ("L3", "medium"), ("L3R", "high")],
+    [("L1", "medium"), ("L2", "low"), ("L3", "medium"), ("L3R", "medium")],
 )
-def test_the_codex_effort_still_follows_the_grade(grade: str, effort: str) -> None:
-    with pytest.raises(TaskFileError):
-        parse_task(
-            SPEC.format(grade=grade, lane="B", model="gpt-6.2-sol", effort=effort)
-        )
+def test_the_codex_effort_does_not_follow_the_grade(grade: str, effort: str) -> None:
+    """ADR 0060 D5: implementation starts at medium on every grade."""
+    spec = parse_task(
+        SPEC.format(grade=grade, lane="B", model="gpt-6.2-sol", effort=effort)
+    )
+    assert spec.effort is Effort(effort)
 
 
 @pytest.mark.parametrize("model", ["sonnet", "opus", "haiku", "GPT-6", "gpt 6", ".x"])

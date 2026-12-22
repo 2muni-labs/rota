@@ -240,36 +240,24 @@ def test_tests_is_only_none_and_only_on_l1(changes: dict[str, str]) -> None:
 # Mapping table
 
 
-@pytest.mark.parametrize(
-    ("grade", "effort"),
-    [("L1", "low"), ("L2", "medium"), ("L3", "high"), ("L3R", "xhigh")],
-)
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh"])
+@pytest.mark.parametrize("grade", ["L1", "L2", "L3", "L3R"])
 @pytest.mark.parametrize("lane", ["B", "D"])
-def test_codex_mapping_accepts_the_table(lane: str, grade: str, effort: str) -> None:
+def test_codex_takes_every_effort_on_every_grade(
+    lane: str, grade: str, effort: str
+) -> None:
     spec = parse_task(
         spec_text(lane=f'"{lane}"', grade=f'"{grade}"', effort=f'"{effort}"')
     )
     assert spec.effort == Effort(effort)
 
 
-@pytest.mark.parametrize(
-    ("grade", "effort"),
-    [
-        ("L1", "medium"),
-        ("L2", "low"),
-        ("L2", "high"),
-        ("L3", "medium"),
-        ("L3R", "high"),
-    ],
-)
-def test_codex_mapping_rejects_other_efforts(grade: str, effort: str) -> None:
+@pytest.mark.parametrize("grade", ["L1", "L2", "L3", "L3R"])
+@pytest.mark.parametrize("lane", ["B", "D"])
+def test_codex_requires_an_effort(lane: str, grade: str) -> None:
+    text = spec_text(lane=f'"{lane}"', grade=f'"{grade}"', drop=("effort",))
     with pytest.raises(TaskFileError):
-        parse_task(spec_text(grade=f'"{grade}"', effort=f'"{effort}"'))
-
-
-def test_codex_requires_an_effort() -> None:
-    with pytest.raises(TaskFileError):
-        parse_task(spec_text(drop=("effort",)))
+        parse_task(text)
 
 
 @pytest.mark.parametrize("value", ['"max"', '"ultra"', "1"])

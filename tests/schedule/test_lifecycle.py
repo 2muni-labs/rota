@@ -341,41 +341,24 @@ def lane_spec(lane: str, model: str, effort: str | None = None) -> str:
     return text.replace('model = "sonnet"\n', agent)
 
 
-@pytest.mark.parametrize(
-    ("lane", "model", "effort", "message"),
-    [
-        ("B", "gpt-6.1-sol", "medium", "Lane B is not supported (ADR 0052): feat-x"),
-        (
-            "D",
-            "gpt-6.1-sol",
-            "medium",
-            "Only Claude models are supported (ADR 0052): feat-x",
-        ),
-    ],
-    ids=["lane_b", "lane_d_codex_model"],
-)
-def test_prepare_refuses_codex_before_anything_is_created(
+@pytest.mark.parametrize("lane", ["B", "D"])
+def test_prepare_registers_a_codex_task(
     conn: sqlite3.Connection,
     repo: Path,
     paths: TargetPaths,
     tmp_path: Path,
     lane: str,
-    model: str,
-    effort: str,
-    message: str,
 ) -> None:
-    """ADR 0052: the refusal comes first, so a missing dependency does not mask it."""
+    """ADR 0060: the CLI compares the model with the record; prepare registers it."""
     draft = tmp_path / "codex.md"
-    text = lane_spec(lane, model, effort).replace(
-        "depends_on = []", 'depends_on = ["not-registered"]'
+    write(draft, lane_spec(lane, "gpt-6.1-sol", "medium"))
+    task = prepare_task(conn, draft, make_target(repo), paths)
+    assert (task.lane, task.model, task.effort) == (
+        Lane(lane),
+        "gpt-6.1-sol",
+        Effort.MEDIUM,
     )
-    write(draft, text)
-    with pytest.raises(LifecycleError) as caught:
-        prepare_task(conn, draft, make_target(repo), paths)
-    assert str(caught.value) == message
-    assert get_task(conn, TASK) is None
-    assert not (paths.worktrees / TASK).exists()
-    assert not (paths.tasks / f"{TASK}.md").exists()
+    assert task.state is TaskState.PREPARED
 
 
 def test_prepare_accepts_a_claude_model_on_lane_d(

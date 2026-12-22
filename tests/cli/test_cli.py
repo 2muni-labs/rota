@@ -31,6 +31,7 @@ from rota import (
     lifecycle,
     prflow,
     render,
+    review,
     sandbox,
     service,
     store,
@@ -82,6 +83,12 @@ INTERNAL = 70
 Call = Callable[..., tuple[int, dict[str, object]]]
 
 
+# The Codex model without an agents.json record; the hub fixture copies these pins.
+CODEX_DEFAULT = tomllib.loads(
+    (Path(__file__).parents[2] / "config" / "pins.toml").read_text(encoding="utf-8")
+)["codex"]["default_model"]
+
+
 def spec_text(
     task_id: str = TASK,
     *,
@@ -93,7 +100,7 @@ def spec_text(
 ) -> str:
     dependencies = ", ".join(f'"{item}"' for item in depends_on)
     agent = (
-        ['model = "gpt-6.1-sol"', 'effort = "medium"']
+        [f'model = "{CODEX_DEFAULT}"', 'effort = "medium"']
         if lane == "B"
         else ['model = "sonnet"']
     )
@@ -474,8 +481,6 @@ def test_help_exits_zero() -> None:
         ("review", TASK, "--by", "claude"),
         ("review", "--by", "codex"),
         ("review", TASK, "--by", "codex", "extra"),
-        ("review", TASK, "--by", "codex"),
-        ("review", "save", TASK, "--by", "codex"),
     ],
 )
 def test_bad_arguments_are_a_usage_error(rota: Call, args: tuple[str, ...]) -> None:
@@ -528,6 +533,7 @@ NEEDS_HUB = [
     ("close", TASK),
     ("discard", TASK),
     ("dispatch", TASK),
+    ("review", TASK, "--by", "codex"),
 ]
 
 
@@ -1108,6 +1114,289 @@ def test_review_save_refuses_a_pass_without_coverage_of_a_safety_file(
     assert saved == (0, {"ok": True, "task_id": TASK, "state": "ready"})
 
 
+@pytest.mark.parametrize("lane", ["B", "C"])
+@pytest.mark.usefixtures("target")
+def test_review_save_refuses_a_codex_review(rota: Call, env: Env, lane: str) -> None:
+    """A codex-review comes only from rota review --by codex."""
+    judge(rota, env, spec_text(review=True, lane=lane))
+    code, data = rota("gate", TASK)
+    assert (code, data["state"]) == (0, "reviewing"), data
+    text = review_text().replace('"claude-reviewer"', '"codex-review"')
+    result = rota("review", "save", TASK, stdin=text, unchecked=True)
+    assert_error(result, USAGE, "refused")
+    assert state_of(env) is TaskState.REVIEWING
+    assert not env.paths.review_path(TASK).exists()
+
+
+# review --by codex
+
+
+def make_codex_reviewing(rota: Call, env: Env) -> Path:
+    """A Claude implementation (lane C) waiting for its cross-review."""
+    worktree = judge(rota, env, spec_text(review=True, lane="C"))
+    code, data = rota("gate", TASK)
+    assert code == 0, data
+    assert data["state"] == "reviewing"
+    return worktree
+
+
+def review_paths(env: Env) -> dict[str, str]:
+    logs = env.paths.logs / "review"
+    return {
+        "log_path": str(logs / f"{TASK}.1.log"),
+        "output_path": str(logs / f"{TASK}.1.out"),
+        "diff_path": str(env.paths.reviews / f"{TASK}.diff"),
+    }
+
+
+def test_the_review_effort_is_policy_in_review_py() -> None:
+    # The model is the recorded Codex model (ADR 0032), not a constant.
+    assert review.REVIEW_EFFORT == "medium"
+    assert not hasattr(review, "REVIEW_MODEL")
+
+
+@pytest.mark.usefixtures("target")
+def test_a_codex_pass_is_saved_and_moves_to_ready(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+
+    def no_token(*args: object, **kwargs: object) -> str:
+        raise AssertionError("review must not issue a token")
+
+    monkeypatch.setattr(credentials, "issue_token", no_token)
+    code, data = rota("review", TASK, "--by", "codex")
+    assert code == 0, data
+    assert data == {
+        "ok": True,
+        "task_id": TASK,
+        "outcome": "saved",
+        "state": "ready",
+        "exit_code": 0,
+        **review_paths(env),
+        "proxy_denials": 0,
+    }
+    assert state_of(env) is TaskState.READY
+    saved = json.loads(env.paths.review_path(TASK).read_text(encoding="utf-8"))
+    assert (saved["reviewer"], saved["verdict"]) == ("codex-review", "PASS")
+    assert todo_state(env) == "ready"
+
+
+@pytest.mark.usefixtures("target")
+def test_a_codex_block_is_saved_with_exit_zero_and_moves_to_judging(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_block")
+    code, data = rota("review", TASK, "--by", "codex")
+    assert code == 0, data
+    assert (data["outcome"], data["state"]) == ("saved", "judging")
+    assert state_of(env) is TaskState.JUDGING
+    assert todo_state(env) == "judging"
+
+
+@pytest.mark.usefixtures("target")
+@pytest.mark.parametrize(
+    ("scenario", "outcome", "expected"),
+    [
+        ("review_invalid", "invalid", 20),
+        ("review_fail", "failed", 20),
+        ("review_usage_limit", "quota", 40),
+    ],
+)
+def test_a_review_that_is_not_saved_keeps_reviewing(
+    rota: Call,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    outcome: str,
+    expected: int,
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", scenario)
+    code, data = rota("review", TASK, "--by", "codex", unchecked=True)
+    assert code == expected, data
+    assert data["ok"] is True
+    assert (data["outcome"], data["state"]) == (outcome, "reviewing")
+    assert state_of(env) is TaskState.REVIEWING
+    assert not env.paths.review_path(TASK).exists()
+
+
+@pytest.mark.usefixtures("target")
+def test_the_review_runs_codex_with_the_recorded_model_and_policy_effort(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_codex_reviewing(rota, env)
+    # Recorded after the task was prepared: the review follows the record.
+    record_codex_model(env, "gpt-6.2-sol")
+    args_file = env.home / "review-args.json"
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_args")
+    monkeypatch.setenv("ROTA_FAKE_ARGS_FILE", str(args_file))
+    code, data = rota("review", TASK, "--by", "codex")
+    assert code == 0, data
+    argv = json.loads(args_file.read_text(encoding="utf-8"))["argv"]
+    assert argv[argv.index("-m") + 1] == "gpt-6.2-sol"
+    assert "model_reasoning_effort=medium" in argv
+    assert argv[argv.index("--sandbox") + 1] == "danger-full-access"
+
+
+@pytest.mark.usefixtures("target")
+@pytest.mark.parametrize(
+    ("extra", "outcome"),
+    [
+        ({"ROTA_FAKE_NO_COMMANDS": "1"}, "invalid"),
+        ({"ROTA_FAKE_PROXY": "fail"}, "failed"),
+    ],
+)
+def test_a_review_without_commands_or_proxy_keeps_reviewing(
+    rota: Call,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, str],
+    outcome: str,
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+    for name, value in extra.items():
+        monkeypatch.setenv(name, value)
+    code, data = rota("review", TASK, "--by", "codex", unchecked=True)
+    assert code == 20, data
+    assert (data["outcome"], data["state"], data["proxy_denials"]) == (
+        outcome,
+        "reviewing",
+        0,
+    )
+    assert state_of(env) is TaskState.REVIEWING
+    assert not env.paths.review_path(TASK).exists()
+
+
+@pytest.mark.usefixtures("target")
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        ("saved", 0),
+        ("invalid", 20),
+        ("failed", 20),
+        ("timeout", 20),
+        ("quota", 40),
+    ],
+)
+def test_each_outcome_has_its_exit_code_and_the_call_is_exact(
+    rota: Call,
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    expected: int,
+) -> None:
+    make_codex_reviewing(rota, env)
+    calls: list[dict[str, object]] = []
+
+    def fake(
+        conn: sqlite3.Connection, task_id: str, **options: object
+    ) -> review.ReviewRun:
+        calls.append({"task_id": task_id, **options})
+        paths = env.paths
+        return review.ReviewRun(
+            task_id=task_id,
+            outcome=review.ReviewOutcome(outcome),
+            state=TaskState.REVIEWING,
+            exit_code=None if outcome == "timeout" else 1,
+            log_path=paths.logs / "review" / f"{task_id}.1.log",
+            output_path=paths.logs / "review" / f"{task_id}.1.out",
+            diff_path=paths.reviews / f"{task_id}.diff",
+            proxy_denials=2,
+        )
+
+    monkeypatch.setattr(review, "run_codex_review", fake)
+    code, data = rota("review", TASK, "--by", "codex", unchecked=True)
+    assert code == expected, data
+    assert data == {
+        "ok": True,
+        "task_id": TASK,
+        "outcome": outcome,
+        "state": "reviewing",
+        "exit_code": None if outcome == "timeout" else 1,
+        **review_paths(env),
+        "proxy_denials": 2,
+    }
+    assert len(calls) == 1
+    call = calls[0]
+    assert set(call) == {
+        "task_id",
+        "target",
+        "config",
+        "paths",
+        "environ",
+        "model",
+        "effort",
+        "home",
+        "rota_home",
+    }
+    assert call["task_id"] == TASK
+    # Without an agents.json record, the pins default.
+    assert call["model"] == CODEX_DEFAULT
+    assert call["effort"] == review.REVIEW_EFFORT
+    assert call["paths"] == env.paths
+    assert call["environ"] is os.environ
+    assert call["home"] == env.home
+    assert call["rota_home"] == env.rota_home
+    assert call["target"].name == TARGET
+    assert isinstance(call["config"], config.Config)
+
+
+@pytest.mark.usefixtures("target")
+def test_codex_reviews_a_codex_implementation_as_same_provider(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Technical design 5.6 (ADR 0049 D6): lane B gets a same-provider review
+    # one effort step away from the implementation's medium.
+    judge(rota, env, spec_text(review=True, lane="B"))
+    code, data = rota("gate", TASK)
+    assert (code, data["state"]) == (0, "reviewing"), data
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+    efforts: list[object] = []
+    real = review.run_codex_review
+
+    def spy(conn: sqlite3.Connection, task_id: str, **options: object) -> object:
+        efforts.append(options["effort"])
+        return real(conn, task_id, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(review, "run_codex_review", spy)
+    code, data = rota("review", TASK, "--by", "codex")
+    assert code == 0, data
+    assert (data["outcome"], data["state"]) == ("saved", "ready")
+    assert efforts == ["high"]
+    assert state_of(env) is TaskState.READY
+    saved = json.loads(env.paths.review_path(TASK).read_text(encoding="utf-8"))
+    assert (saved["reviewer"], saved["same_provider"]) == ("codex-review", True)
+
+
+@pytest.mark.usefixtures("target")
+def test_codex_review_needs_a_reviewing_task(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judge(rota, env, spec_text(review=True, lane="C"))
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+    assert_error(
+        rota("review", TASK, "--by", "codex", unchecked=True), USAGE, "refused"
+    )
+    assert state_of(env) is TaskState.JUDGING
+
+
+@pytest.mark.usefixtures("target")
+def test_codex_review_without_the_hub_runs_nothing(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+    monkeypatch.delenv("ROTA_HUB")
+    assert_error(rota("review", TASK, "--by", "codex", unchecked=True), USAGE, "usage")
+    assert state_of(env) is TaskState.REVIEWING
+    assert not (env.paths.logs / "review").exists()
+    assert not (env.paths.reviews / f"{TASK}.diff").exists()
+
+
 @pytest.mark.usefixtures("target")
 def test_review_save_without_the_hub_saves_nothing(
     rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
@@ -1119,6 +1408,19 @@ def test_review_save_without_the_hub_saves_nothing(
     assert_error(result, USAGE, "usage")
     assert state_of(env) is TaskState.REVIEWING
     assert not env.paths.review_path(TASK).exists()
+
+
+@pytest.mark.usefixtures("target")
+def test_codex_review_refuses_a_task_of_another_session_target(
+    rota: Call, env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_codex_reviewing(rota, env)
+    monkeypatch.setenv("ROTA_FAKE_SCENARIO", "review_pass")
+    monkeypatch.setenv("ROTA_TARGET", "other")
+    assert_error(
+        rota("review", TASK, "--by", "codex", unchecked=True), USAGE, "refused"
+    )
+    assert state_of(env) is TaskState.REVIEWING
 
 
 # retry and resume
@@ -7091,52 +7393,54 @@ def record_codex_model(env: Env, model: str | None) -> None:
 
 
 def codex_spec(model: str, *, lane: str = "B") -> str:
-    text = spec_text(lane=lane)
+    agent = f'model = "{model}"\neffort = "medium"'
     if lane == "D":
-        text = text.replace(
-            'model = "sonnet"', 'model = "gpt-6.1-sol"\neffort = "medium"'
-        )
-    assert 'model = "gpt-6.1-sol"' in text
-    return text.replace('model = "gpt-6.1-sol"', f'model = "{model}"')
+        text = spec_text(lane=lane)
+        assert 'model = "sonnet"' in text
+        return text.replace('model = "sonnet"', agent)
+    text = spec_text(lane=lane)
+    old = f'model = "{CODEX_DEFAULT}"\neffort = "medium"'
+    assert old in text
+    return text.replace(old, agent)
 
 
 @pytest.mark.usefixtures("target")
-def test_prepare_refuses_lane_b(rota: Call, env: Env) -> None:
-    """ADR 0052: no Codex lane, whatever the recorded Codex model."""
+def test_prepare_takes_the_recorded_codex_model(rota: Call, env: Env) -> None:
     record_codex_model(env, "gpt-6.2-sol")
-    result = rota("prepare", str(draft(env, codex_spec("gpt-6.2-sol"))), unchecked=True)
-    assert_error(result, USAGE, "refused")
-    assert "Lane B is not supported" in str(result[1]["message"])
-    assert not (env.paths.tasks / f"{TASK}.md").exists()
-    assert not (env.paths.worktrees / TASK).exists()
+    code, data = rota("prepare", str(draft(env, codex_spec("gpt-6.2-sol"))))
+    assert code == 0, data
+    assert data["state"] == "prepared"
 
 
 @pytest.mark.usefixtures("target")
-def test_prepare_refuses_a_codex_model_on_lane_d(rota: Call, env: Env) -> None:
+@pytest.mark.parametrize("lane", ["B", "D"])
+def test_prepare_refuses_another_codex_model(rota: Call, env: Env, lane: str) -> None:
     record_codex_model(env, "gpt-6.2-sol")
     result = rota(
-        "prepare", str(draft(env, codex_spec("gpt-6.2-sol", lane="D"))), unchecked=True
+        "prepare", str(draft(env, codex_spec("gpt-6.1-sol", lane=lane))), unchecked=True
     )
     assert_error(result, USAGE, "refused")
-    assert "Only Claude models are supported" in str(result[1]["message"])
+    assert "gpt-6.2-sol" in str(result[1]["message"])
     assert not (env.paths.tasks / f"{TASK}.md").exists()
     assert not (env.paths.worktrees / TASK).exists()
 
 
 @pytest.mark.usefixtures("target")
-def test_prepare_of_lane_b_needs_no_codex_record(rota: Call, env: Env) -> None:
-    """The refusal does not read agents.json: an unreadable record changes nothing."""
+def test_a_record_without_a_model_means_the_pins_default(rota: Call, env: Env) -> None:
+    record_codex_model(env, None)
+    result = rota("prepare", str(draft(env, codex_spec("gpt-6.2-sol"))), unchecked=True)
+    assert_error(result, USAGE, "refused")
+    assert CODEX_DEFAULT in str(result[1]["message"])
+    code, data = rota("prepare", str(draft(env, codex_spec(CODEX_DEFAULT))))
+    assert code == 0, data
+
+
+@pytest.mark.usefixtures("target")
+def test_an_unreadable_record_refuses_a_codex_prepare(rota: Call, env: Env) -> None:
     write(env.rota_home / "agents.json", "{not json")
     result = rota("prepare", str(draft(env, codex_spec("gpt-6.1-sol"))), unchecked=True)
     assert_error(result, USAGE, "refused")
-    assert "Lane B is not supported" in str(result[1]["message"])
-
-
-@pytest.mark.usefixtures("target")
-def test_a_lane_d_claude_spec_is_prepared(rota: Call, env: Env) -> None:
-    code, data = rota("prepare", str(draft(env, spec_text(lane="D"))))
-    assert code == 0, data
-    assert data["state"] == "prepared"
+    assert not (env.paths.tasks / f"{TASK}.md").exists()
 
 
 @pytest.mark.usefixtures("target")
