@@ -257,7 +257,8 @@ def _resume_check(
             ORDER BY id DESC LIMIT 1""",
             (target,),
         ).fetchone()
-        if wait is None or wait[:2] != ("wait_start", "idle_prompt"):
+        idle_note = IDLE_NOTES.get(env.main_agent)
+        if idle_note is None or wait is None or wait[:2] != ("wait_start", idle_note):
             return not_due
         if now - datetime.fromisoformat(wait[2]) < idle:
             return not_due

@@ -155,7 +155,7 @@ def _check_review(
         review.checks.get(name) != github.CheckResult.PASSED for name in rules.names
     ):
         return None, ()
-    if task is None and review.author_type == "User":
+    if merge_mode == "user" or (task is None and review.author_type == "User"):
         record("user_merge")
         return None, ()
     if label is None:

@@ -178,7 +178,7 @@ def build_report(
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
     try:
-        claude_pins = selfcheck.load_pins(hub).claude
+        claude_pins = None if skip_claude else selfcheck.load_pins(hub).claude
         codex_pins = selfcheck_codex.load_codex_pins(hub)
         baselines = load_tool_baselines(hub)
     except selfcheck.SelfcheckError as exc:
