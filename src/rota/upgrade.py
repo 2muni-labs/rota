@@ -32,6 +32,7 @@ RESUME_IDLE_BUNDLE: Final = timedelta(minutes=1)
 RESUME_CONFIRM: Final = timedelta(minutes=5)
 TMUX_TIMEOUT_SEC: Final = 10
 OPEN_TIMEOUT_SEC: Final = 120
+IDLE_NOTES: Final = {"claude": "idle_prompt", "codex": "idle_stop"}
 PS: Final = "/bin/ps"
 RULE_PATHS: Final = ("CLAUDE.md", "AGENTS.md", ".claude/", "config/")
 _BACKUP_PATTERN: Final = rf"state\.pre-{TAG_PATTERN}\.([0-9]{{8}}T[0-9]{{6}}Z)\.db"
@@ -112,6 +113,7 @@ class UpgradeEnv:
     targets: tuple[str, ...] = ()
     tmux: Path | None = None
     uid: int | None = None
+    main_agent: str = "claude"
 
 
 def parse_etime(text: str) -> timedelta:
@@ -292,7 +294,7 @@ def check_stuck(conn: sqlite3.Connection, env: UpgradeEnv) -> tuple[str, ...]:
             now = env.now()
             if now - spawned_at < RESUME_CONFIRM:
                 continue
-            # The session can record session_start before rota open returns.
+            # Codex can record session_start before rota open returns.
             if isinstance(note, str) and re.fullmatch(r"[0-9]+", note):
                 with suppress(ValueError, OverflowError):
                     if store.session_started(conn, target=target, after_id=int(note)):

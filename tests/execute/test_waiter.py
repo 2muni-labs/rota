@@ -1336,3 +1336,102 @@ def test_a_task_pull_request_ignores_the_author(
 
 
 # [merge] mode user (technical design 5.6, m-merge-user-mode)
+
+
+@pytest.mark.parametrize("grade", [Grade.L1, Grade.L2, Grade.L3])
+def test_user_mode_gives_a_task_no_label_and_records_user_merge_once(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait, grade: Grade
+) -> None:
+    insert(conn, grade=grade)
+    hub.states = [pr(), pr(), MERGED]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.MERGED
+    assert hub.label_calls() == []
+    assert report.notified == ("user_merge",)
+
+
+@pytest.mark.parametrize("author", ["Bot", None, "User"])
+def test_user_mode_gives_a_pull_request_no_label(
+    hub: Hub, wait_pr: WaitPr, author: str | None
+) -> None:
+    hub.states = [pr(author=author), MERGED]
+    report = wait_pr(merge_mode="user")
+    assert report.outcome is Outcome.MERGED
+    assert hub.label_calls() == []
+    assert report.notified == ("user_merge",)
+
+
+def test_user_mode_waits_for_the_checks_before_the_record(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.states = [pr(checks={}), pr(checks={}), MERGED]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.MERGED
+    assert report.notified == ()
+    assert hub.label_calls() == []
+
+
+def test_user_mode_still_ends_on_a_failed_check(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.states = [pr(checks={"ci": CheckResult.FAILED})]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.CHECKS_FAILED
+    assert report.notified == ()
+
+
+def test_user_mode_still_ends_behind_a_strict_branch(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.comparison = Comparison(behind_by=1, files=(), truncated=False)
+    hub.states = [pr()]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.BEHIND
+    assert hub.label_calls() == []
+
+
+def test_user_mode_still_ends_on_the_first_changes_requested(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.states = [
+        pr(labels=("changes-requested",), events=(event("changes-requested"),))
+    ]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.CHANGES_REQUESTED
+
+
+def test_user_mode_with_needs_user_records_user_wait(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.states = [pr(labels=("needs-user",)), MERGED]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.MERGED
+    assert report.notified == ("user_wait",)
+
+
+def test_user_mode_never_retries_a_stale_review_label(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    stale = pr(labels=("verify-deep",), events=(event("verify-deep", minutes=-120),))
+    hub.states = [stale, stale, MERGED]
+    report = wait(merge_mode="user")
+    assert report.outcome is Outcome.MERGED
+    assert hub.label_calls() == []
+    assert report.notified == ("user_merge",)
+
+
+def test_cloud_mode_is_the_default_and_still_labels(
+    conn: sqlite3.Connection, hub: Hub, wait: Wait
+) -> None:
+    insert(conn)
+    hub.states = [pr(), MERGED]
+    report = wait(merge_mode="cloud")
+    assert report.outcome is Outcome.MERGED
+    assert hub.label_calls()[0][2] in ("verify-light", "verify-deep")
+    assert report.notified == ()

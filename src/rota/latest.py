@@ -115,7 +115,7 @@ def latest_path(rota_home: Path) -> Path:
     return rota_home / "latest.json"
 
 
-def load_urls(hub: Path) -> dict[str, str]:
+def load_urls(hub: Path, *, skip_claude: bool = False) -> dict[str, str]:
     """Return the requested agents' latest URLs from the hub's config/pins.toml."""
     try:
         with (hub / "config" / "pins.toml").open("rb") as stream:
@@ -229,6 +229,7 @@ def refresh(
     hub: Path,
     now: datetime,
     fetch: Fetch = http_fetch,
+    skip_claude: bool = False,
 ) -> LatestRecord:
     """Return a record no older than CHECK_INTERVAL, fetching when needed."""
     path = latest_path(rota_home)
@@ -273,6 +274,7 @@ def check(
     hub: Path,
     now: datetime,
     fetch: Fetch = http_fetch,
+    skip_claude: bool = False,
 ) -> tuple[CheckLevel, str | None]:
     """Judge the doctor agent_latest item."""
     record = refresh(rota_home=rota_home, hub=hub, now=now, fetch=fetch)

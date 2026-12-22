@@ -174,6 +174,7 @@ def build_report(
     rota_version: str,
     run: Run = selfcheck.run_command,
     git: str = GIT,
+    skip_claude: bool = False,
 ) -> dict[str, object]:
     """Return the agents, rota and tools objects of rota versions."""
     try:
@@ -199,6 +200,21 @@ def build_report(
     agents: dict[str, dict[str, object]] = {}
     for agent in AGENTS:
         agent_pins = pins[agent]
+        if agent_pins is None:
+            agents[agent] = {
+                "status": "skipped",
+                "reason": "not_configured",
+                **agent_report(
+                    agent,
+                    installed=None,
+                    baseline=None,
+                    blocking=(),
+                    warn=(),
+                    state=None,
+                    record=None,
+                ),
+            }
+            continue
         agents[agent] = agent_report(
             agent,
             installed=installed_version(agent, paths[agent], run=run),
