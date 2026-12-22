@@ -9,6 +9,7 @@ import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Final
 
 from rota.redact import RedactionError, redact
 
@@ -26,10 +27,15 @@ _TAILSCALE_NETWORKS = (
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
 )
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+MERGE_MODES: Final = ("cloud", "user")
 
 
 class ConfigError(Exception):
     """A configuration file or value is invalid."""
+
+
+class MainAgentInvalidError(ConfigError):
+    """[main] agent is not "claude" or "codex"."""
 
 
 class TargetNameError(ConfigError):
@@ -158,6 +164,18 @@ class Config:
     selfcheck_hold: tuple[str, ...] = ()
     upgrade_auto: bool = True
     workspace: WorkspaceConfig | None = None
+    main_agent: str = "claude"
+    merge_mode: str = "cloud"
+
+    @property
+    def skip_claude(self) -> bool:
+        """True when the main is Codex and [agents] claude is not set."""
+        return self.main_agent == "codex" and self.claude_path is None
+
+    @property
+    def skip_codex(self) -> bool:
+        """True when the main is Claude and [agents] codex is not set."""
+        return self.main_agent == "claude" and self.codex_path is None
 
 
 def _absolute_path(value: object) -> Path:
@@ -643,13 +661,14 @@ def load_config(home: Path) -> Config:
             "workspace",
         },
     )
-    # Removed settings still accept their only remaining value.
     main = _table(data.get("main", {}), {"agent"})
-    if main.get("agent", "claude") != "claude":
-        raise ConfigError('[main] agent는 "claude"만 허용합니다.')
+    main_agent = main.get("agent", "claude")
+    if not isinstance(main_agent, str) or main_agent not in ("claude", "codex"):
+        raise MainAgentInvalidError('[main] agent는 "claude" 또는 "codex"여야 합니다.')
     merge = _table(data.get("merge", {}), {"mode"})
-    if merge.get("mode", "cloud") != "cloud":
-        raise ConfigError('[merge] mode는 "cloud"만 허용합니다.')
+    merge_mode = merge.get("mode", "cloud")
+    if not isinstance(merge_mode, str) or merge_mode not in MERGE_MODES:
+        raise ConfigError('[merge] mode는 "cloud" 또는 "user"여야 합니다.')
     backend = data.get("terminal_backend", "tmux")
     if backend != "tmux":
         raise ConfigError("Unsupported terminal backend")
@@ -751,4 +770,6 @@ def load_config(home: Path) -> Config:
         workspace=(
             _workspace_config(data["workspace"], home) if "workspace" in data else None
         ),
+        main_agent=main_agent,
+        merge_mode=merge_mode,
     )

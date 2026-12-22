@@ -371,15 +371,18 @@ def _check_agent(
     now: datetime,
 ) -> dict[str, selfcheck.CurrentCheck]:
     currents: dict[str, selfcheck.CurrentCheck] = {}
-    currents["claude"] = (
-        selfcheck.CurrentCheck("error", "not_configured", None)
-        if settings.claude_path is None
-        else selfcheck.check_current_claude(
-            rota_home=rota_home, claude_path=settings.claude_path
+    if not settings.skip_claude:
+        currents["claude"] = (
+            selfcheck.CurrentCheck("error", "not_configured", None)
+            if settings.claude_path is None
+            else selfcheck.check_current_claude(
+                rota_home=rota_home, claude_path=settings.claude_path
+            )
         )
-    )
     currents["codex"] = (
-        selfcheck.CurrentCheck("skipped", "not_configured", None)
+        selfcheck.CurrentCheck(
+            "skipped" if settings.skip_codex else "error", "not_configured", None
+        )
         if settings.codex_path is None
         else selfcheck_codex.check_current_codex(
             rota_home=rota_home, codex_path=settings.codex_path
@@ -590,6 +593,7 @@ def _upgrade(
         targets=tuple(sorted(targets)),
         tmux=_find_executable("tmux"),
         uid=os.getuid(),
+        main_agent=settings.main_agent,
     )
     with closing(store.connect(config.state_db_path(rota_home))) as conn:
         if args.resume_only:
@@ -1205,7 +1209,10 @@ def _execute(
                 codex_path=settings.codex_path,
                 tmux_path=Path(tmux) if tmux and Path(tmux).is_absolute() else None,
                 rota_version=importlib.metadata.version("rota"),
+                skip_claude=settings.skip_claude,
             )
+        except config.MainAgentInvalidError:
+            raise
         except (config.ConfigError, versions.VersionsError) as exc:
             return 64, {"ok": False, "error": "config", "message": str(exc)}
     if args.command == "events":
@@ -1352,9 +1359,11 @@ def _execute(
         target = _target(hub, args.name)
         paths = config.ensure_target(rota_home, target.name, target.github)
         settings = config.load_config(rota_home)
-        main_path = settings.claude_path
+        codex_main = settings.main_agent == "codex"
+        main_path = settings.codex_path if codex_main else settings.claude_path
         if main_path is None:
-            raise config.ConfigError("Claude Code path is not configured")
+            agent_name = "Codex" if codex_main else "Claude Code"
+            raise config.ConfigError(f"{agent_name} path is not configured")
         check = launcher.hub_check(hub)
         if args.resume and check.head_matches is not True:
             return 64, {
@@ -1409,6 +1418,7 @@ def _execute(
             dirty = gitops.has_uncommitted_changes(target.path)
         except gitops.GitError:
             dirty = True
+        after_id = None
         with closing(store.connect(db_path)) as conn:
             currents = _check_agent(
                 conn,
@@ -1419,16 +1429,31 @@ def _execute(
             selfcheck_warnings = launcher.selfcheck_warnings(
                 currents, _ready_candidate(rota_home)
             )
-            plan = launcher.build_plan(
-                target=target,
-                hub=hub,
-                rota_home=rota_home,
-                default_rota_home=config.rota_home({}),
-                claude=main_path,
-                selfcheck_warnings=selfcheck_warnings,
-                dirty=dirty,
-                prompt=prompt,
-            )
+            default_rota_home = config.rota_home({})
+            codex_home = rota_home / launcher.CODEX_HOME_NAME
+            if codex_main:
+                plan = launcher.build_codex_plan(
+                    target=target,
+                    hub=hub,
+                    rota_home=rota_home,
+                    default_rota_home=default_rota_home,
+                    codex=main_path,
+                    codex_home=codex_home,
+                    selfcheck_warnings=selfcheck_warnings,
+                    dirty=dirty,
+                    prompt=prompt,
+                )
+            else:
+                plan = launcher.build_plan(
+                    target=target,
+                    hub=hub,
+                    rota_home=rota_home,
+                    default_rota_home=default_rota_home,
+                    claude=main_path,
+                    selfcheck_warnings=selfcheck_warnings,
+                    dirty=dirty,
+                    prompt=prompt,
+                )
             warnings = [
                 *plan.warnings,
                 *launcher.hub_warnings(check, importlib.metadata.version("rota")),
@@ -1448,7 +1473,18 @@ def _execute(
                                 "error": "busy",
                                 "tasks": [task.id for task in active],
                             }
-                    launcher.write_session_settings(hub, paths.root)
+                    if codex_main:
+                        model, _ = selfcheck_codex.recorded_model(hub, rota_home)
+                        launcher.write_codex_home(
+                            codex_home=codex_home,
+                            user_codex_dir=home / ".codex",
+                            hub=hub,
+                            target=target,
+                            model=model,
+                        )
+                        after_id = store.max_event_id(conn)
+                    else:
+                        launcher.write_session_settings(hub, paths.root)
                     if opened:
                         window = {"window_name": "main"} if workspace_mode else {}
                         main_pane = terminal.open_session(
@@ -1458,6 +1494,21 @@ def _execute(
                         terminal.respawn_main(
                             cwd=plan.cwd, env=plan.env, command=plan.argv
                         )
+        missing_main_hooks = False
+        if after_id is not None:
+            missing_main_hooks = not launcher.wait_for_session_start(
+                db_path, target=target.name, after_id=after_id
+            )
+            with closing(store.connect(db_path)) as conn:
+                if missing_main_hooks:
+                    store.add_pause(
+                        conn,
+                        launcher.main_hooks_pause(target.name),
+                        since=datetime.now(UTC).isoformat(),
+                        note=target.name,
+                    )
+                else:
+                    store.remove_pause(conn, launcher.main_hooks_pause(target.name))
         if opened:
             if not workspace_mode:
                 watch_pane = terminal.terminal_split(
@@ -1477,6 +1528,8 @@ def _execute(
             status = terminal.main_pane_status(main_path)
             if status is not MainPaneStatus.ALIVE:
                 warnings.append(f"기존 세션의 메인 창 상태: {status.value}")
+        if missing_main_hooks:
+            warnings.append(launcher.MAIN_HOOKS_WARNING)
         attach = not args.no_attach and _interactive()
         output = {
             "ok": True,
@@ -1672,6 +1725,12 @@ def _command(
                 switch = selfcheck_codex.rollback_codex(
                     rota_home=rota_home, home=home, now=now
                 )
+            elif settings.skip_claude:
+                return 64, {
+                    "ok": False,
+                    "error": "not_configured",
+                    "message": "Claude 경로가 설정되지 않았습니다.",
+                }
             elif args.apply is not None:
                 switch = selfcheck.apply_claude(
                     hub=hub, rota_home=rota_home, home=home, now=now
@@ -1708,19 +1767,33 @@ def _command(
             output: dict[str, object] = {"ok": True, "switch": switch.to_json()}
             code = 0
         else:
-            report = selfcheck.run_claude(
-                hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
-            )
+            claude_failed = False
+            if settings.skip_claude:
+                claude_report: dict[str, object] = {
+                    "status": "skipped",
+                    "reason": "not_configured",
+                    "current": None,
+                    "latest": None,
+                    "candidate": None,
+                    "checks": [],
+                    "warnings": [],
+                }
+            else:
+                report = selfcheck.run_claude(
+                    hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
+                )
+                claude_report = report.to_json()
+                claude_failed = report.status == "error"
             codex_report = selfcheck_codex.run_codex(
                 hub=hub, rota_home=rota_home, home=home, settings=settings, now=now
             )
             output = {
                 "ok": True,
-                "claude": report.to_json(),
+                "claude": claude_report,
                 "codex": codex_report.to_json(),
             }
             code = 0
-            if report.status == "error" or codex_report.status == "error":
+            if claude_failed or codex_report.status == "error":
                 output.update(
                     ok=False,
                     error="selfcheck_error",
@@ -1733,6 +1806,11 @@ def _command(
             rota_home=rota_home,
             now=now,
         )
+        if settings.skip_claude and not switch_requested:
+            currents = {
+                "claude": selfcheck.CurrentCheck("skipped", "not_configured", None),
+                **currents,
+            }
         output.update(
             current={agent: current.to_json() for agent, current in currents.items()},
             paused=[pause.reason for pause in store.list_pauses(conn)],
@@ -1820,6 +1898,7 @@ def _command(
             token=lambda: credentials.issue_token(rota_home, secrets),
             interval_sec=args.interval,
             max_wait_min=args.max_wait,
+            merge_mode=settings.merge_mode,
         )
         code = {
             waiter.Outcome.MERGED: 0,
@@ -1852,6 +1931,7 @@ def _command(
             decision = scheduler.dispatch(
                 conn,
                 _load_spec(paths, task_id),
+                skip_claude=settings.skip_claude,
                 **scheduling,
                 collect=collect,
             )
@@ -2028,6 +2108,26 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error": "usage",
                 "message": f"인자 또는 환경 변수가 잘못되었습니다: {exc}",
+            }
+        except config.MainAgentInvalidError as exc:
+            code = 64
+            output = {"ok": False, "error": "main_agent_invalid", "message": str(exc)}
+        except scheduler.LaneUnavailableError as exc:
+            code = 64
+            output = {"ok": False, "error": "lane_unavailable", "message": str(exc)}
+        except launcher.InstructionsTooLargeError:
+            code = 64
+            output = {
+                "ok": False,
+                "error": "instructions_too_large",
+                "message": "메인 지시문이 64KiB를 넘어 Codex 메인을 열 수 없습니다.",
+            }
+        except launcher.CodexHomeUnsafeError:
+            code = 64
+            output = {
+                "ok": False,
+                "error": "codex_home_unsafe",
+                "message": "Codex 메인 홈이 안전하지 않아 열 수 없습니다.",
             }
         except (
             lifecycle.LifecycleError,

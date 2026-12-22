@@ -95,7 +95,11 @@ def run_doctor(
             record = rota_home / target / "terminal.json"
             if not record.exists():
                 return None
-            main_path = settings.claude_path
+            main_path = (
+                settings.codex_path
+                if settings.main_agent == "codex"
+                else settings.claude_path
+            )
             if main_path is None:
                 return CheckLevel.WARN, "not_configured"
             status = terminal(f"rota-{target}", record).main_pane_status(main_path)
@@ -109,7 +113,9 @@ def run_doctor(
         if item == "agent_latest":
             if hub is None:
                 return None
-            return check_latest(rota_home=rota_home, hub=hub, now=now)
+            return check_latest(
+                rota_home=rota_home, hub=hub, now=now, skip_claude=settings.skip_claude
+            )
 
         if item == "notify_config":
             if settings.notify_config_obsolete:
@@ -123,15 +129,20 @@ def run_doctor(
 
         if item == "agent_versions":
             currents: dict[str, selfcheck.CurrentCheck] = {}
-            currents["claude"] = (
-                selfcheck.CurrentCheck("error", "not_configured", None)
-                if settings.claude_path is None
-                else check_current(
-                    rota_home=rota_home, claude_path=settings.claude_path
+            if not settings.skip_claude:
+                currents["claude"] = (
+                    selfcheck.CurrentCheck("error", "not_configured", None)
+                    if settings.claude_path is None
+                    else check_current(
+                        rota_home=rota_home, claude_path=settings.claude_path
+                    )
                 )
-            )
             currents["codex"] = (
-                selfcheck.CurrentCheck("skipped", "not_configured", None)
+                selfcheck.CurrentCheck(
+                    "skipped" if settings.skip_codex else "error",
+                    "not_configured",
+                    None,
+                )
                 if settings.codex_path is None
                 else check_current_codex(
                     rota_home=rota_home, codex_path=settings.codex_path
@@ -310,12 +321,16 @@ def _command_check(
     """Reduce command results to fixed details without retaining private output."""
     failure_level = CheckLevel.FAIL
     if item == "claude_auth":
+        if settings.skip_claude:
+            return CheckLevel.OK, "skipped:not_configured"
         if settings.claude_path is None:
             return failure_level, "not_configured"
         argv = [str(settings.claude_path), "auth", "status", "--json"]
     elif item == "codex_auth":
-        if settings.codex_path is None:
+        if settings.skip_codex:
             return CheckLevel.OK, "skipped:not_configured"
+        if settings.codex_path is None:
+            return failure_level, "not_configured"
         argv = [str(settings.codex_path), "login", "status"]
     elif item == "github_app":
         argv = [str(rota_home / "bin" / "ghapp-token.sh")]

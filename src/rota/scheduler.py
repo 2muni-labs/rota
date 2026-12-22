@@ -32,6 +32,10 @@ class CollectResult:
     log_path: str
 
 
+class LaneUnavailableError(DispatchError):
+    """Lanes C and D need Claude, which is not configured."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Decision:
     """Where a judged task ended up. waiting_for is empty when it is reserved."""
@@ -296,12 +300,17 @@ def dispatch(
     limits: Limits,
     ttl_min: int,
     now: datetime | None = None,
+    skip_claude: bool = False,
     collect: Callable[[Path], CollectResult] | None = None,
 ) -> Decision:
     """Record a prepared task's test commit, then judge it.
 
     collect checks the test commit first; its failure leaves the task untouched.
     """
+    if skip_claude and spec.lane in (Lane.C, Lane.D):
+        raise LaneUnavailableError(
+            f"{spec.lane} 레인 작업을 배분하려면 Claude 경로를 설정해야 합니다."
+        )
     task = store.get_task(conn, spec.id)
     if task is None:
         raise store.TaskNotFoundError(spec.id)
