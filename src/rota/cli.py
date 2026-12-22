@@ -206,6 +206,8 @@ def _parser() -> argparse.ArgumentParser:
     wait.add_argument("--merged", action="store_true")
     wait.add_argument("--interval", type=_positive_int, default=60)
     wait.add_argument("--max-wait", type=_positive_int, default=720)
+    commands.add_parser("bg").add_argument("argv", nargs=argparse.REMAINDER)
+    commands.add_parser("daily")
     commands.add_parser("next")
     commands.add_parser("status").add_argument("--human", action="store_true")
     watch_parser = commands.add_parser("watch")
@@ -611,6 +613,14 @@ def _upgrade(
         "ok": report.outcome != upgrade.UpgradeOutcome.FAILED,
         **asdict(report),
     }
+
+
+def _bg(argv: list[str]) -> tuple[int, dict[str, object]]:
+    raise NotImplementedError
+
+
+def _daily() -> tuple[int, dict[str, object]]:
+    raise NotImplementedError
 
 
 def _handoff_done() -> tuple[int, dict[str, object]]:
@@ -1241,6 +1251,10 @@ def _execute(
         return _upgrade(args, secrets)
     if args.command == "handoff":
         return _handoff_done()
+    if args.command == "bg":
+        return _bg(args.argv)
+    if args.command == "daily":
+        return _daily()
     if args.command == "migrate-runtime":
         return _migrate_runtime(args)
     if args.command == "explore":
