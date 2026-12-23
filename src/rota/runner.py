@@ -158,6 +158,11 @@ def _send(pgid: int, pids: set[int], sig: signal.Signals) -> None:
             pass
 
 
+def kill_group(pgid: int) -> None:
+    """SIGKILL a process group; a gone or foreign group is ignored."""
+    _send(pgid, set(), signal.SIGKILL)
+
+
 def _kill(pgid: int, pids: set[int], before: dict[int, tuple[int, str]]) -> None:
     """Kill the group and recorded descendants whose start times still match."""
     after = process_table()

@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -534,7 +533,7 @@ def run_codex_review(
                 except subprocess.TimeoutExpired:
                     continue
                 proxy_stopped = not px.alive()
-                runner._send(process.pid, set(), signal.SIGKILL)
+                runner.kill_group(process.pid)
                 break
         finally:
             px.stop()
