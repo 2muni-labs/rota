@@ -873,3 +873,105 @@ def test_rota_hook_passes_the_agent_to_run_hook(
     assert main(["hook", "pre-bash"]) == 7
     assert main(["hook", "pre-patch"]) == 7
     assert calls == [("pre-bash", "codex"), ("pre-bash", None), ("pre-patch", None)]
+
+
+# Unknown --agent values close every hook (m-hook-agent-closed)
+
+UNKNOWN_AGENTS = ["gpt", "", "Codex"]
+
+
+@pytest.mark.parametrize("agent", UNKNOWN_AGENTS)
+def test_pre_patch_with_an_unknown_agent_denies_without_judging(
+    run_argv: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    agent: str,
+) -> None:
+    calls: list[str] = []
+
+    def judged(stdin_text: str, environ: Mapping[str, str]) -> str:
+        calls.append(stdin_text)
+        return ""
+
+    monkeypatch.setattr(guard, "handle_patch", judged)
+    code, out = run_argv(
+        ["pre-patch", "--agent", agent], patch_input(SAMPLE, cwd=str(env / "repo"))
+    )
+    assert code == 0
+    assert decision(out) == "deny"
+    assert out == guard._PATCH_FAILURE_OUTPUT + "\n"
+    assert calls == []
+    assert not (env / "runtime" / "hooks.log").exists()
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_pre_patch_with_a_known_agent_still_judges(
+    run_argv: Callable[..., tuple[int, str]], env: Path, agent: str
+) -> None:
+    payload = patch_input(SAMPLE, cwd=str(env / "repo"))
+    assert run_argv(["pre-patch", "--agent", agent], payload) == (0, "")
+    text = "*** Begin Patch\n*** Add File: ~/.rota/secrets/k\n+x\n*** End Patch"
+    code, out = run_argv(
+        ["pre-patch", "--agent", agent], patch_input(text, cwd=str(env / "repo"))
+    )
+    assert (code, decision(out)) == (0, "deny")
+
+
+HANDLERS = (
+    "handle_session_start",
+    "handle_subagent_stop",
+    "handle_notification",
+    "handle_permission_request",
+    "handle_wait_end",
+    "handle_codex_stop",
+)
+
+
+@pytest.mark.parametrize("agent", UNKNOWN_AGENTS)
+@pytest.mark.parametrize(
+    "name",
+    [
+        "stop",
+        "session-start",
+        "subagent-stop",
+        "notification",
+        "permission-request",
+        "post-tool-use",
+        "user-prompt-submit",
+        "session-end",
+    ],
+)
+def test_other_hooks_with_an_unknown_agent_run_no_handler_and_log(
+    run_argv: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    name: str,
+    agent: str,
+) -> None:
+    calls: list[str] = []
+    for handler in HANDLERS:
+        monkeypatch.setattr(
+            hooks,
+            handler,
+            lambda *a, _h=handler, **k: calls.append(_h) or "OUT",
+        )
+    assert run_argv([name, "--agent", agent], "{}") == (0, "")
+    assert calls == []
+    log = (env / "runtime" / "hooks.log").read_text(encoding="utf-8")
+    lines = log.splitlines()
+    assert len(lines) == 1
+    assert lines[0].endswith(f" {name} unknown_agent")
+
+
+@pytest.mark.parametrize("agent", UNKNOWN_AGENTS)
+def test_stop_with_an_unknown_agent_records_no_wait(
+    run_argv: Callable[..., tuple[int, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    env: Path,
+    agent: str,
+) -> None:
+    recorded: list[str] = []
+    monkeypatch.setattr(hooks, "end_wait", lambda *a, **k: recorded.append("end"))
+    monkeypatch.setattr(hooks, "start_wait", lambda *a, **k: recorded.append("start"))
+    assert run_argv(["stop", "--agent", agent], "{}") == (0, "")
+    assert recorded == []
