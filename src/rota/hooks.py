@@ -490,6 +490,13 @@ def run_hook(name: str, *, agent: str | None = None) -> int:
 
         if name == "pre-bash":
             output = guard.handle(stdin_text, os.environ, agent=agent)
+        elif agent not in (None, "claude", "codex"):
+            # An unknown --agent value fails closed: no handler runs.
+            if name == "pre-patch":
+                output = guard._PATCH_FAILURE_OUTPUT
+            else:
+                _log(os.environ, None, name, "unknown_agent")
+                output = ""
         elif name == "pre-patch":
             output = guard.handle_patch(stdin_text, os.environ)
         elif name == "stop" and agent == "codex":
