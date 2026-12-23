@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -513,7 +512,7 @@ def run_explore(
                 except subprocess.TimeoutExpired:
                     continue
                 proxy_stopped = not px.alive()
-                runner._send(process.pid, set(), signal.SIGKILL)
+                runner.kill_group(process.pid)
                 break
         finally:
             px.stop()

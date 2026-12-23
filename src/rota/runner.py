@@ -160,7 +160,7 @@ def _send(pgid: int, pids: set[int], sig: signal.Signals) -> None:
 
 def kill_group(pgid: int) -> None:
     """SIGKILL a process group; a gone or foreign group is ignored."""
-    raise NotImplementedError
+    _send(pgid, set(), signal.SIGKILL)
 
 
 def _kill(pgid: int, pids: set[int], before: dict[int, tuple[int, str]]) -> None:
